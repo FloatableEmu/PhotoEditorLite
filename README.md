@@ -19,17 +19,38 @@ A lightweight Windows desktop image compositor. You load several images as layer
 
 ## Run it on Windows
 
-Prerequisites (one time):
-1. [Node.js 20+](https://nodejs.org)
-2. [Rust](https://rustup.rs) using the MSVC toolchain
-3. Microsoft C++ Build Tools, with the "Desktop development with C++" workload
-4. WebView2. This ships with Windows 10 and 11.
+### One-time setup (Windows 10/11)
+
+Install these first. `npm run tauri dev` needs all of them.
+
+1. **Node.js 20 or newer**: install the LTS from <https://nodejs.org>.
+2. **Microsoft C++ Build Tools**: install them from <https://visualstudio.microsoft.com/visual-cpp-build-tools/>. In the installer, tick **"Desktop development with C++"**. Rust needs the MSVC linker from this package.
+3. **Rust**: download and run `rustup-init.exe` from <https://rustup.rs> and accept the defaults (toolchain `stable-x86_64-pc-windows-msvc`).
+4. **Close and reopen your terminal** (and VS Code, if you use it) so that `cargo` is on your PATH.
+5. Run these to check everything is installed. Each one should print a version:
+   ```powershell
+   node -v
+   cargo -V
+   rustc -V
+   ```
+6. WebView2 ships with Windows 10 and 11, so you don't need to install it.
+
+### Run
 
 ```powershell
+cd G:\dev\PhotoshopLite
 npm install
-npm run tauri dev      # run the desktop app with hot reload
-npm run tauri build    # build an installer into src-tauri/target/release/bundle/nsis
+npm run tauri dev      # first run compiles Rust dependencies: expect several minutes
+npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
 ```
+
+### Troubleshooting
+
+| Error | Cause and fix |
+|---|---|
+| `failed to run 'cargo metadata' ... program not found` | Rust isn't installed, or the terminal was opened before you installed it. Do steps 3 and 4 above. |
+| `linker 'link.exe' not found` | The C++ Build Tools are missing. Do step 2, then reopen the terminal. |
+| `Port 1420 is already in use` | Another dev server is still running. Close it, or end the leftover `node` process. |
 
 `npm run dev` runs the same UI in a normal browser. When it runs there, file import uses a file picker and export downloads the file.
 
