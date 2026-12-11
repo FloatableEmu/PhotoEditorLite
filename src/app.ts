@@ -6,13 +6,24 @@
  */
 import { DocumentStore } from "./document/document-store";
 import {
+  createColorLayer,
   createEmptyDocument,
   createImageLayer,
   findLayerById,
   type ImageDocument,
   type ImageLayer,
+  type LayerNode,
 } from "./document/document-model";
-import { addLayerOnTop, insertLayerAbove, replaceLayerPixelSource, resetLayerTransform } from "./document/layer-operations";
+import {
+  addLayerOnTop,
+  countDrawableLayers,
+  createNextLayerName,
+  insertLayerAbove,
+  isLayerEffectivelyLocked,
+  isLayerEffectivelyVisible,
+  replaceLayerPixelSource,
+  resetLayerTransform,
+} from "./document/layer-operations";
 import {
   MAX_FILL_TOLERANCE,
   computeFillMask,
@@ -33,7 +44,13 @@ import { decodeImageBytes, getFileStem } from "./io/image-decoder";
 import { encodePngRgba8 } from "./io/png-encoder";
 import { createFileAccess, readBrowserFiles, type FileAccess, type PickedFile, type SaveFileType } from "./platform/file-access";
 import { encodeJpeg, flattenOntoBackground } from "./export/jpeg-export";
-import { buildSvgDocument, computeAffineImageTransform, copyPixelRegion, type SvgLayerEntry } from "./export/svg-export";
+import {
+  buildSvgDocument,
+  computeAffineImageTransform,
+  copyPixelRegion,
+  type SvgLayerEntry,
+  type SvgNodeEntry,
+} from "./export/svg-export";
 import { ExportDialog, type ExportChoice } from "./ui/export-dialog";
 import { confirmDestructiveAction } from "./platform/confirm-dialog";
 import { WebGLRenderer } from "./render/webgl-renderer";
@@ -99,7 +116,11 @@ export class PhotoshopLiteApp {
   constructor(elements: AppElements) {
     this.renderer = new WebGLRenderer(elements.viewport.canvas);
     this.statusBar = new StatusBar(elements.statusBar);
-    this.layerPanel = new LayerPanel(elements.layerPanel, this.store);
+    this.layerPanel = new LayerPanel(elements.layerPanel, this.store, {
+      createBlankLayer: () => this.addBlankLayer(),
+      createColorLayer: () => this.addColorLayer(),
+      showMessage: (message) => this.statusBar.showMessage(message, "warning"),
+    });
     this.viewport = new ViewportController(elements.viewport, this.store, this.renderer, this.toolState, (droppedFiles) =>
       this.enqueueImport(() => readBrowserFiles(droppedFiles)),
     );
@@ -126,6 +147,7 @@ export class PhotoshopLiteApp {
     this.openSettingsDialog = bindSettingsDialog(elements.settingsDialog, this.settings);
     this.optionsBar = elements.optionsBar;
     this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
+    this.viewport.setBlockedActionHandler((message) => this.statusBar.showMessage(message, "warning"));
     this.toolState.subscribe(() => this.syncToolButtons(elements.toolBar, elements.optionsBar));
     this.syncToolButtons(elements.toolBar, elements.optionsBar);
     this.attachKeyboardShortcuts();
@@ -203,9 +225,8 @@ export class PhotoshopLiteApp {
    */
   private fillActiveLayerAt(documentPoint: Point): void {
     const document = this.store.getDocument();
-    const activeLayer = findLayerById(document, document.activeLayerId);
-    if (!activeLayer || !activeLayer.visible) {
-      this.statusBar.showMessage("Select a visible layer to fill.", "warning");
+    const activeLayer = this.findFillableActiveLayer(document);
+    if (!activeLayer) {
       return;
     }
     const seedPixel = mapDocumentPointToSourcePixel(activeLayer, documentPoint);
@@ -240,6 +261,69 @@ export class PhotoshopLiteApp {
     } catch (error) {
       this.statusBar.showMessage(`Fill failed: ${describeError(error)}`, "error");
     }
+  }
+
+  /**
+   * The Paint Bucket changes the pixels of one visible, unlocked image layer.
+   * Shows why when the active layer is not one.
+   * @param document - Current document.
+   * @returns The layer to fill, or undefined.
+   */
+  private findFillableActiveLayer(document: ImageDocument): ImageLayer | undefined {
+    const activeLayer = findLayerById(document, document.activeLayerId);
+    if (!activeLayer || !isLayerEffectivelyVisible(document, activeLayer.id)) {
+      this.statusBar.showMessage("Select a visible layer to fill.", "warning");
+      return undefined;
+    }
+    if (activeLayer.kind === "group") {
+      this.statusBar.showMessage("The Paint Bucket fills one layer: select a layer inside the group in the Layers panel.", "warning");
+      return undefined;
+    }
+    if (activeLayer.kind === "color") {
+      this.statusBar.showMessage("Colour layers have one colour: use Change colour… in the layer menu.", "warning");
+      return undefined;
+    }
+    if (isLayerEffectivelyLocked(document, activeLayer.id)) {
+      this.statusBar.showMessage(`"${activeLayer.name}" is locked.`, "warning");
+      return undefined;
+    }
+    return activeLayer;
+  }
+
+  /**
+   * Adds a transparent image layer the size of the canvas just above the
+   * active layer (one undo step), ready for the Paint Bucket.
+   */
+  private addBlankLayer(): void {
+    const document = this.store.getDocument();
+    const pixelSourceId = this.allocatePixelSourceId();
+    try {
+      this.renderer.createTransparentPixelSource(pixelSourceId, document.widthPx, document.heightPx);
+    } catch (error) {
+      this.statusBar.showMessage(`Could not create a layer: ${describeError(error)}`, "error");
+      return;
+    }
+    const blankLayer = createImageLayer({
+      name: createNextLayerName(document, "Layer"),
+      pixelSourceId,
+      sourceWidth: document.widthPx,
+      sourceHeight: document.heightPx,
+      positionX: 0,
+      positionY: 0,
+    });
+    this.store.applyChange((currentDocument) => insertLayerAbove(currentDocument, blankLayer, currentDocument.activeLayerId));
+  }
+
+  /**
+   * Adds a live colour layer just above the active layer (one undo step).
+   * It starts with the Paint Bucket colour and always covers the whole canvas.
+   */
+  private addColorLayer(): void {
+    const colorInput = this.optionsBar.querySelector<HTMLInputElement>("#fill-color");
+    const startColor = parseHexColor(colorInput?.value ?? "#ffffff");
+    this.store.applyChange((document) =>
+      insertLayerAbove(document, createColorLayer(createNextLayerName(document, "Colour Fill"), startColor), document.activeLayerId),
+    );
   }
 
   /**
@@ -284,11 +368,18 @@ export class PhotoshopLiteApp {
     return `source-${this.pixelSourceSequence}`;
   }
 
-  /** Puts the active layer back to its original size and orientation. */
+  /** Puts the active image layer back to its original size and orientation (not when locked). */
   private resetActiveLayerTransform(): void {
-    this.store.applyChange((document) =>
-      document.activeLayerId ? resetLayerTransform(document, document.activeLayerId) : document,
-    );
+    const document = this.store.getDocument();
+    const activeLayerId = document.activeLayerId;
+    if (!activeLayerId) {
+      return;
+    }
+    if (isLayerEffectivelyLocked(document, activeLayerId)) {
+      this.statusBar.showMessage("The selected layer is locked.", "warning");
+      return;
+    }
+    this.store.applyChange((currentDocument) => resetLayerTransform(currentDocument, activeLayerId));
   }
 
   /** Enables or disables the Undo and Redo buttons to match the history. */
@@ -308,8 +399,8 @@ export class PhotoshopLiteApp {
 
   /** Discards the current document after confirmation. */
   async startNewDocument(): Promise<void> {
-    const layerCount = this.store.getDocument().layers.length;
-    if (layerCount > 0) {
+    const layerCount = countDrawableLayers(this.store.getDocument());
+    if (this.store.getDocument().layers.length > 0) {
       const confirmed = await confirmDestructiveAction(
         `Discard the current document and its ${layerCount} layer(s)? This clears undo history and cannot be undone.`,
         "New document",
@@ -491,25 +582,46 @@ export class PhotoshopLiteApp {
   }
 
   /**
-   * Builds an SVG with one embedded PNG per visible layer, bottom to top.
-   * Moved/resized/rotated/skewed layers keep their own pixels plus a matrix;
-   * perspective-distorted layers are rendered to pixels (within the canvas)
-   * because SVG has no perspective transform.
+   * Builds an SVG with one Inkscape layer per visible layer, nested like the
+   * layer groups. Moved/resized/rotated/skewed image layers keep their own
+   * pixels plus a matrix; perspective-distorted layers are rendered to pixels
+   * (within the canvas) because SVG has no perspective transform. Colour
+   * layers become canvas-sized rectangles.
    * @param document - Document to export.
    * @returns SVG text.
    */
   private async buildSvgExport(document: ImageDocument): Promise<string> {
-    const svgLayers: SvgLayerEntry[] = [];
-    for (const layer of document.layers) {
-      if (!layer.visible) {
+    return buildSvgDocument(document.widthPx, document.heightPx, await this.buildSvgNodes(document, document.layers));
+  }
+
+  /**
+   * Converts visible layers (recursing into groups) to SVG entries, bottom to top.
+   * @param document - Document the layers belong to.
+   * @param nodes - Sibling layers, bottom to top.
+   * @returns Entries for the layers that have something to show; empty groups are left out.
+   */
+  private async buildSvgNodes(document: ImageDocument, nodes: readonly LayerNode[]): Promise<SvgNodeEntry[]> {
+    const entries: SvgNodeEntry[] = [];
+    for (const node of nodes) {
+      // The renderer skips these too, so the SVG matches the PNG export.
+      if (!node.visible || node.opacity <= 0) {
         continue;
       }
-      const svgLayer = await this.buildSvgLayer(document, layer);
-      if (svgLayer) {
-        svgLayers.push(svgLayer);
+      if (node.kind === "group") {
+        const children = await this.buildSvgNodes(document, node.children);
+        if (children.length > 0) {
+          entries.push({ kind: "group", name: node.name, opacity: node.opacity, children });
+        }
+      } else if (node.kind === "color") {
+        entries.push({ kind: "color", name: node.name, opacity: node.opacity, color: node.color });
+      } else {
+        const imageEntry = await this.buildSvgLayer(document, node);
+        if (imageEntry) {
+          entries.push(imageEntry);
+        }
       }
     }
-    return buildSvgDocument(document.widthPx, document.heightPx, svgLayers);
+    return entries;
   }
 
   /**
@@ -528,6 +640,7 @@ export class PhotoshopLiteApp {
       }
       const croppedPixels = copyPixelRegion(layerImage.pixels, layerImage.width, cropRegion);
       return {
+        kind: "image",
         name: layer.name,
         opacity: layer.opacity,
         pngBytes: await encodePngRgba8(cropRegion.width, cropRegion.height, croppedPixels),
@@ -547,6 +660,7 @@ export class PhotoshopLiteApp {
     );
     const bakedPixels = this.renderer.renderDocumentToStraightRgba(singleLayerDocument);
     return {
+      kind: "image",
       name: layer.name,
       opacity: layer.opacity,
       pngBytes: await encodePngRgba8(bakeRegion.width, bakeRegion.height, bakedPixels),
@@ -588,7 +702,7 @@ export class PhotoshopLiteApp {
     });
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket). */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket). */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -604,6 +718,7 @@ export class PhotoshopLiteApp {
         "Ctrl+z": () => (event.shiftKey ? this.store.redo() : this.store.undo()),
         "Ctrl+y": () => this.store.redo(),
         delete: () => this.layerPanel.deleteActiveLayer(),
+        "Ctrl+g": () => (event.shiftKey ? this.layerPanel.ungroupActiveLayer() : this.layerPanel.groupSelectedLayers()),
         v: () => this.toolState.setTool("move"),
         t: () => this.toolState.setTool("transform"),
         c: () => this.toolState.setTool("crop"),

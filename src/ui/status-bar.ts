@@ -4,6 +4,7 @@
  */
 import type { ImageDocument } from "../document/document-model";
 import type { ViewTransform } from "../render/view-transform";
+import { countDrawableLayers } from "../document/layer-operations";
 
 /** Layer pixel memory above which the status bar shows a warning (1 GiB). */
 export const PIXEL_MEMORY_WARNING_BYTES = 1024 ** 3;
@@ -34,8 +35,10 @@ export class StatusBar {
    */
   update(document: ImageDocument, view: ViewTransform, pixelMemoryBytes: number): void {
     const zoomPercent = Math.round(view.zoom * 1000) / 10;
-    const layerLabel = document.layers.length === 1 ? "layer" : "layers";
-    this.summaryElement.textContent = `${document.widthPx} × ${document.heightPx} px · ${zoomPercent}% · ${document.layers.length} ${layerLabel}`;
+    // Groups are containers, so only layers that draw something are counted.
+    const layerCount = countDrawableLayers(document);
+    const layerLabel = layerCount === 1 ? "layer" : "layers";
+    this.summaryElement.textContent = `${document.widthPx} × ${document.heightPx} px · ${zoomPercent}% · ${layerCount} ${layerLabel}`;
     const memoryMegabytes = (pixelMemoryBytes / 1024 ** 2).toFixed(1);
     this.memoryElement.textContent = `Image memory: ${memoryMegabytes} MB`;
     this.memoryElement.className = pixelMemoryBytes > PIXEL_MEMORY_WARNING_BYTES ? "warning" : "";

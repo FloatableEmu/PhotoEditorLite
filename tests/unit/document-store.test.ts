@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DocumentStore, MAX_HISTORY_STEPS } from "../../src/document/document-store";
 import { createEmptyDocument, createImageLayer, type ImageDocument } from "../../src/document/document-model";
 import { addLayerOnTop, removeLayer, setActiveLayer, translateLayer } from "../../src/document/layer-operations";
+import { asImageLayer } from "./test-helpers";
 
 /** Creates a store holding one 10x10 layer backed by the given source id. */
 function createStoreWithLayer(pixelSourceId = "source-a"): { store: DocumentStore; layerId: string } {
@@ -10,7 +11,7 @@ function createStoreWithLayer(pixelSourceId = "source-a"): { store: DocumentStor
   return { store, layerId: layer.id };
 }
 
-const firstCornerX = (document: ImageDocument): number => document.layers[0]!.cornerQuad[0].x;
+const firstCornerX = (document: ImageDocument): number => asImageLayer(document.layers[0]).cornerQuad[0].x;
 
 describe("document store history", () => {
   it("undoes and redoes a change", () => {

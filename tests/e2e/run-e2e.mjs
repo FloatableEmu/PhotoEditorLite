@@ -519,6 +519,150 @@ async function main() {
     check("SVG bakes a perspective-distorted layer to matching pixels", !distortedSvgText.includes("matrix(") && distortedSvgDifference <= 3, `largest premultiplied difference ${distortedSvgDifference}`);
     await fillPage.close();
 
+    // 7. Layer menu: lock, groups, group opacity, colour layers.
+    const layerPage = await browser.newPage({ viewport: { width: 1000, height: 700 }, acceptDownloads: true });
+    layerPage.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
+    layerPage.on("pageerror", (error) => consoleErrors.push(error.message));
+    await layerPage.goto(`http://localhost:${previewPort}/`);
+    await importFixture(layerPage, "base.png", 1);
+    await importFixture(layerPage, "overlay.png", 2);
+    const layerViewport = await layerPage.locator("#viewport").boundingBox();
+    const layerOriginX = layerViewport.x + Math.round((layerViewport.width - 64) / 2);
+    const layerOriginY = layerViewport.y + Math.round((layerViewport.height - 48) / 2);
+    /** Drags on the canvas from a document point by a whole-pixel offset. */
+    const dragOnCanvas = async (documentX, documentY, deltaX, deltaY) => {
+      await layerPage.mouse.move(layerOriginX + documentX, layerOriginY + documentY);
+      await layerPage.mouse.down();
+      await layerPage.mouse.move(layerOriginX + documentX + deltaX, layerOriginY + documentY + deltaY, { steps: 4 });
+      await layerPage.mouse.up();
+    };
+    /** Runs a command from the layer panel's ⋯ menu. */
+    const runLayerMenuCommand = async (command) => {
+      await layerPage.click("#layer-menu-button");
+      await layerPage.click(`#layer-menu [data-layer-command="${command}"]`);
+    };
+    const layerRowKinds = () => layerPage.$$eval(".layer-item", (rows) => rows.map((row) => row.dataset.layerKind).join(","));
+    const unmovedComposite = compositeOpaque(baseExpected, 64, overlayExpected, 20, 20, 22, 14);
+
+    // 7a. Locked overlay: dragging and Delete do nothing, and say why.
+    await layerPage.click(".layer-item:first-child .lock-toggle");
+    await dragOnCanvas(32, 24, 10, -7);
+    await layerPage.keyboard.press("Delete");
+    const lockStatus = await layerPage.textContent("#status-bar");
+    const lockedRowCount = await layerPage.locator(".layer-item").count();
+    const lockedExport = await exportAndDecode(layerPage, "locked-drag.png");
+    check(
+      "a locked layer cannot be dragged or deleted",
+      describeDifferences(lockedExport.pixels, unmovedComposite, 64).length === 0 && lockedRowCount === 2 && /locked/i.test(lockStatus),
+      `${lockedRowCount} rows; ${lockStatus}`,
+    );
+    await layerPage.click(".layer-item:first-child .lock-toggle");
+
+    // 7b. Ctrl+click both layers, Ctrl+G: one group; a canvas drag moves both as one.
+    await layerPage.click(".layer-item:last-child .layer-name", { modifiers: ["Control"] });
+    await layerPage.keyboard.press("Control+g");
+    await layerPage.waitForFunction(() => document.querySelectorAll(".layer-item").length === 3);
+    const groupedKinds = await layerRowKinds();
+    await dragOnCanvas(32, 24, 10, -7);
+    const groupMoveExport = await exportAndDecode(layerPage, "group-moved.png");
+    /** The unmoved composite shifted by (10, -7); uncovered pixels are transparent. */
+    const shiftedComposite = new Uint8Array(64 * 48 * 4);
+    for (let pixelY = 0; pixelY < 48; pixelY += 1) {
+      for (let pixelX = 0; pixelX < 64; pixelX += 1) {
+        const sourceX = pixelX - 10;
+        const sourceY = pixelY + 7;
+        if (sourceX >= 0 && sourceY < 48) {
+          const sourceIndex = (sourceY * 64 + sourceX) * 4;
+          shiftedComposite.set(unmovedComposite.subarray(sourceIndex, sourceIndex + 4), (pixelY * 64 + pixelX) * 4);
+        }
+      }
+    }
+    const groupMoveDifferences = describeDifferences(groupMoveExport.pixels, shiftedComposite, 64);
+    check(
+      "grouped layers are listed under their group and drag as one",
+      groupedKinds === "group,image,image" && groupMoveDifferences.length === 0,
+      `${groupedKinds}; ${groupMoveDifferences.slice(0, 3).join("; ")}`,
+    );
+
+    // 7c. Group opacity 50%: the group is flattened first, then faded (no base showing through the overlay).
+    await layerPage.evaluate(() => {
+      const slider = document.querySelector("#layer-opacity");
+      slider.value = "50";
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      slider.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const fadedExport = await exportAndDecode(layerPage, "group-faded.png");
+    let largestFadeError = 0;
+    for (let index = 0; index < shiftedComposite.length; index += 4) {
+      const expectedAlpha = shiftedComposite[index + 3] * 0.5;
+      largestFadeError = Math.max(largestFadeError, Math.abs(fadedExport.pixels[index + 3] - expectedAlpha));
+      if (expectedAlpha >= 32) {
+        for (let channel = 0; channel < 3; channel += 1) {
+          largestFadeError = Math.max(largestFadeError, Math.abs(fadedExport.pixels[index + channel] - shiftedComposite[index + channel]));
+        }
+      }
+    }
+    check("group opacity fades the flattened group as one", largestFadeError <= 2, `largest error ${largestFadeError}`);
+
+    // 7d. SVG keeps the group as a nested Inkscape layer with its opacity, and renders like the PNG.
+    const groupSvgText = (await exportFile(layerPage, "groups.svg", "svg")).toString("utf8");
+    const groupSvgDifference = largestPremultipliedDifference(await renderSvgInPage(layerPage, groupSvgText, 64, 48), fadedExport.pixels);
+    const nestedGroupPattern = /inkscape:label="Group 1" opacity="0.5">\s*<g [^>]*inkscape:label="base">[\s\S]*<g [^>]*inkscape:label="overlay">/;
+    check(
+      "SVG nests grouped layers and matches the PNG",
+      nestedGroupPattern.test(groupSvgText) && groupSvgDifference <= 3,
+      `nested ${nestedGroupPattern.test(groupSvgText)}, largest premultiplied difference ${groupSvgDifference}`,
+    );
+    await layerPage.keyboard.press("Control+z");
+
+    // 7e. New colour layer (starts with the Paint Bucket colour) covers the canvas, and still does after a resize.
+    await layerPage.evaluate(() => {
+      document.querySelector("#fill-color").value = "#00ff00";
+    });
+    await runLayerMenuCommand("new-color");
+    await layerPage.waitForFunction(() => document.querySelectorAll(".layer-item").length === 4);
+    const colorKinds = await layerRowKinds();
+    const colorExport = await exportAndDecode(layerPage, "colour-layer.png");
+    const allPixelsAre = (exported, rgba) => exported.pixels.every((value, index) => value === rgba[index % 4]);
+    await layerPage.keyboard.press("c");
+    await layerPage.click('[data-action="open-canvas-size"]');
+    await layerPage.check('[data-role="mode-pixels"]');
+    await layerPage.fill('[data-role="width"]', "96");
+    await layerPage.click('[data-role="apply"]');
+    await layerPage.keyboard.press("m");
+    const grownColorExport = await exportAndDecode(layerPage, "colour-layer-grown.png");
+    check(
+      "a colour layer covers the whole canvas, also after the canvas grows",
+      colorKinds === "color,group,image,image" && allPixelsAre(colorExport, [0, 255, 0, 255]) && grownColorExport.width === 96 && allPixelsAre(grownColorExport, [0, 255, 0, 255]),
+      `${colorKinds}; ${grownColorExport.width}x${grownColorExport.height}`,
+    );
+
+    // 7f. Change colour… edits the live colour layer; one picker session is one undo step.
+    await runLayerMenuCommand("change-color");
+    await layerPage.evaluate(() => {
+      const colorInput = document.querySelector("#layer-color-input");
+      for (const pickedColor of ["#000080", "#0000ff"]) {
+        colorInput.value = pickedColor;
+        colorInput.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      colorInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const recolouredExport = await exportAndDecode(layerPage, "colour-layer-blue.png");
+    await layerPage.keyboard.press("Control+z");
+    const restoredColorExport = await exportAndDecode(layerPage, "colour-layer-restored.png");
+    check(
+      "changing a colour layer's colour is live and undoes in one step",
+      allPixelsAre(recolouredExport, [0, 0, 255, 255]) && allPixelsAre(restoredColorExport, [0, 255, 0, 255]),
+    );
+
+    // 7g. A new blank layer is transparent and canvas-sized: the export does not change.
+    await runLayerMenuCommand("new-blank");
+    await layerPage.waitForFunction(() => document.querySelectorAll(".layer-item").length === 5);
+    const blankLayerName = await layerPage.textContent(".layer-item.active .layer-name");
+    const blankExport = await exportAndDecode(layerPage, "blank-layer.png");
+    check("a new blank layer is transparent", blankLayerName === "Layer 1" && allPixelsAre(blankExport, [0, 255, 0, 255]), blankLayerName);
+    await layerPage.close();
+
     check("no console errors", consoleErrors.length === 0, consoleErrors.join(" | "));
   } finally {
     await browser.close();

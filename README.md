@@ -18,6 +18,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
 | Export dialog: PNG, JPG (background colour, default #FFFFFF, and quality) and SVG (one image layer per layer) | Done (see "Exporting") |
+| Layer menu: lock, new blank layer, colour layers, nested groups | Done (see "Layer menu") |
 
 ## Run it on Windows
 
@@ -65,8 +66,22 @@ Click **Export…** or press **Ctrl+E**, pick a format, then choose where to sav
 - **SVG**: each visible layer becomes its own layer (an embedded PNG), so it opens as separate layers in Inkscape or Illustrator. Layer names, opacity and crops are kept.
   - Moved, resized, rotated or skewed layers keep their original pixels plus an SVG transform, so they stay sharp and editable.
   - **Perspective-distorted** layers can't be described by an SVG transform, so they're flattened to pixels at canvas resolution. Only the part on the canvas is kept.
+  - Groups become nested layers with their opacity. Colour layers become a canvas-sized rectangle.
   - Hidden layers are left out.
   - The layers are still pixel images inside the SVG. Vector assets are rasterized when they're imported, so they don't come back out as vectors.
+
+## Layer menu
+
+Open it with the **⋯** button at the top of the Layers panel, or right-click a layer.
+
+- **New blank layer**: a transparent layer the size of the canvas, placed above the selected layer. Use the Paint Bucket on it.
+- **New colour layer**: a layer of one colour that always covers the whole canvas, even after the canvas is resized. It starts with the Paint Bucket colour. **Change colour…** edits it at any time. Colour layers can't be moved, transformed, cropped or filled, and clicks on the canvas pass through them, so the layers below stay easy to pick. Select a colour layer in the Layers panel.
+- **Lock / Unlock** (or the padlock on each row): a locked layer can't be moved, transformed, cropped, filled or deleted. Locking a group locks everything in it. A group can't be deleted while anything inside it is locked.
+- **Group layers** (**Ctrl+G**): **Ctrl+click** layers in the panel to pick several, then group them. Groups can hold other groups.
+  - A group acts as one layer. A click on the canvas selects the whole group, and dragging or transforming moves all its layers together. To work on one layer inside a group, select it in the Layers panel first.
+  - Group visibility and opacity apply to the whole group. With opacity below 100%, the group is flattened first and then faded, so overlapping layers inside it don't show through each other (Photoshop does the same).
+  - The ▾ arrow collapses a group in the panel. ▲ and ▼ move a layer into and out of groups.
+- **Ungroup** (**Ctrl+Shift+G**): puts the group's layers back in its place.
 
 ## Tool bar
 
@@ -137,7 +152,7 @@ The e2e test needs Chrome. Set `CHROME_PATH` if it isn't at `/usr/bin/google-chr
 src/
   document/   plain-data model + pure operations (no pixels, no DOM)
     geometry.ts         quads, unit-square→quad homography, hit testing
-    document-model.ts   ImageDocument / ImageLayer types
+    document-model.ts   ImageDocument and the layer tree: image, colour and group layers
     layer-operations.ts pure (doc) => doc edits
     document-store.ts   single applyChange() seam (undo hooks in here)
   render/     WebGL2: shaders, renderer (owns every GPU texture), view transform
@@ -150,6 +165,7 @@ src-tauri/    Rust shell: registers the dialog and fs plugins, nothing else
 
 The design rests on these invariants:
 - **Every layer is placed using a 4-corner quad.** Move, resize, rotate and skew are constrained edits of the quad, and distort edits each corner freely. One homography handles rendering, hit testing and export.
+- **Layers form a tree.** `ImageDocument.layers` holds image layers, colour layers and groups, bottom to top, and groups hold more of the same. Group opacity below 1 renders the group into an off-screen target first (one pooled target per nesting depth), then composites it once.
 - **The model holds no pixels.** Layers reference a `pixelSourceId`, and the renderer owns the textures. A document snapshot is tiny, which keeps undo cheap.
 - **Transforms and crops are non-destructive.** The source pixels are never rewritten, so repeated edits don't degrade the image.
 - **Alpha stays exact.** Textures are straight-alpha RGBA8. The shader does bilinear filtering on premultiplied samples, which avoids dark fringes. Export renders into float tiles at 1:1 and un-premultiplies the result. The PNG is encoded by `io/png-encoder.ts` and not by `canvas.toBlob()`, because a 2D canvas premultiplies its pixels and that rounds the colour of semi-transparent pixels.

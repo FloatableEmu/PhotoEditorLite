@@ -1,7 +1,9 @@
 /**
- * SVG export. Every visible layer becomes one embedded PNG <image>, wrapped
- * in its own group (an Inkscape layer, so it stays a separate, movable layer
- * in Inkscape and Illustrator). Layers that are only moved, resized, rotated
+ * SVG export. Every visible layer becomes its own group (an Inkscape layer,
+ * so it stays a separate, movable layer in Inkscape and Illustrator): image
+ * layers hold one embedded PNG <image>, colour layers one canvas-sized
+ * <rect>, and layer groups become nested Inkscape sub-layers with their
+ * group opacity (SVG group opacity is isolated, like the app's). Layers that are only moved, resized, rotated
  * or skewed keep their original pixels and get an SVG matrix transform.
  * Perspective-distorted layers cannot be expressed by an SVG transform, so
  * the caller bakes them to pixels first and places them untransformed.
@@ -9,6 +11,8 @@
  * This module only builds text; it never touches the GPU or the DOM.
  */
 import type { Quad } from "../document/geometry";
+import type { RgbaColor } from "../document/document-model";
+import { formatHexColor } from "../document/flood-fill";
 
 /** SVG/CSS matrix(a b c d e f): x' = a*x + c*y + e, y' = b*x + d*y + f. */
 export interface AffineMatrix {
@@ -20,8 +24,9 @@ export interface AffineMatrix {
   readonly f: number;
 }
 
-/** One layer, ready to write. */
+/** One image layer, ready to write. */
 export interface SvgLayerEntry {
+  readonly kind: "image";
   readonly name: string;
   /** 0..1 */
   readonly opacity: number;
@@ -32,6 +37,27 @@ export interface SvgLayerEntry {
   /** Maps image pixel space to document pixels. */
   readonly transform: AffineMatrix;
 }
+
+/** A colour layer: a solid rectangle covering the canvas. */
+export interface SvgColorEntry {
+  readonly kind: "color";
+  readonly name: string;
+  /** 0..1 */
+  readonly opacity: number;
+  readonly color: RgbaColor;
+}
+
+/** A layer group and its visible members, bottom to top. */
+export interface SvgGroupEntry {
+  readonly kind: "group";
+  readonly name: string;
+  /** 0..1 */
+  readonly opacity: number;
+  readonly children: readonly SvgNodeEntry[];
+}
+
+/** Anything that can appear in the exported layer tree. */
+export type SvgNodeEntry = SvgLayerEntry | SvgColorEntry | SvgGroupEntry;
 
 /** Relative tolerance for "these four corners form a parallelogram". */
 const PARALLELOGRAM_TOLERANCE = 1e-6;
@@ -67,11 +93,12 @@ export function computeAffineImageTransform(quad: Quad, pixelWidth: number, pixe
  * Builds the SVG document.
  * @param widthPx - Canvas width (the SVG's size and viewBox).
  * @param heightPx - Canvas height.
- * @param layers - Visible layers, bottom to top.
+ * @param layers - Visible top-level layers and groups, bottom to top.
  * @returns SVG file text.
  */
-export function buildSvgDocument(widthPx: number, heightPx: number, layers: readonly SvgLayerEntry[]): string {
-  const layerElements = layers.map((layer, layerIndex) => buildLayerElement(layer, layerIndex));
+export function buildSvgDocument(widthPx: number, heightPx: number, layers: readonly SvgNodeEntry[]): string {
+  const elementIds = { next: 1 };
+  const layerElements = layers.map((layer) => buildNodeElement(layer, widthPx, heightPx, elementIds, 1));
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${widthPx} ${heightPx}">`,
@@ -81,10 +108,35 @@ export function buildSvgDocument(widthPx: number, heightPx: number, layers: read
   ].join("\n");
 }
 
-/** One layer as an Inkscape layer group holding its image. */
-function buildLayerElement(layer: SvgLayerEntry, layerIndex: number): string {
-  const label = escapeXmlAttribute(layer.name);
-  const opacityAttribute = layer.opacity < 1 ? ` opacity="${formatNumber(layer.opacity)}"` : "";
+/**
+ * Writes one layer or group as an Inkscape layer group (groups recurse into sub-layers).
+ * @param node - Entry to write.
+ * @param widthPx - Canvas width (colour layers cover it).
+ * @param heightPx - Canvas height.
+ * @param elementIds - Running counter so every group gets a unique id.
+ * @param depth - Nesting depth, for indentation.
+ * @returns The element's text.
+ */
+function buildNodeElement(
+  node: SvgNodeEntry,
+  widthPx: number,
+  heightPx: number,
+  elementIds: { next: number },
+  depth: number,
+): string {
+  const indent = "  ".repeat(depth);
+  const opacityAttribute = node.opacity < 1 ? ` opacity="${formatNumber(node.opacity)}"` : "";
+  const openTag = `${indent}<g id="layer-${elementIds.next}" inkscape:groupmode="layer" inkscape:label="${escapeXmlAttribute(node.name)}"${opacityAttribute}>`;
+  elementIds.next += 1;
+  const contentLines =
+    node.kind === "group"
+      ? node.children.map((child) => buildNodeElement(child, widthPx, heightPx, elementIds, depth + 1))
+      : [`${indent}  ${node.kind === "image" ? buildImageElement(node) : buildColorRectElement(node.color, widthPx, heightPx)}`];
+  return [openTag, ...contentLines, `${indent}</g>`].join("\n");
+}
+
+/** @returns The <image> element of an image layer, with its placement transform. */
+function buildImageElement(layer: SvgLayerEntry): string {
   const { a, b, c, d, e, f } = layer.transform;
   const isPlainOffset = a === 1 && b === 0 && c === 0 && d === 1;
   const transformAttribute = isPlainOffset
@@ -92,11 +144,14 @@ function buildLayerElement(layer: SvgLayerEntry, layerIndex: number): string {
       ? ""
       : ` transform="translate(${formatNumber(e)} ${formatNumber(f)})"`
     : ` transform="matrix(${[a, b, c, d, e, f].map(formatNumber).join(" ")})"`;
-  return [
-    `  <g id="layer-${layerIndex + 1}" inkscape:groupmode="layer" inkscape:label="${label}"${opacityAttribute}>`,
-    `    <image width="${layer.pixelWidth}" height="${layer.pixelHeight}"${transformAttribute} preserveAspectRatio="none" href="data:image/png;base64,${encodeBase64(layer.pngBytes)}"/>`,
-    "  </g>",
-  ].join("\n");
+  return `<image width="${layer.pixelWidth}" height="${layer.pixelHeight}"${transformAttribute} preserveAspectRatio="none" href="data:image/png;base64,${encodeBase64(layer.pngBytes)}"/>`;
+}
+
+/** @returns A canvas-sized rectangle in the colour layer's colour. */
+function buildColorRectElement(color: RgbaColor, widthPx: number, heightPx: number): string {
+  const fillHex = formatHexColor(color);
+  const fillOpacityAttribute = color.alpha < 255 ? ` fill-opacity="${formatNumber(color.alpha / 255)}"` : "";
+  return `<rect width="${widthPx}" height="${heightPx}" fill="${fillHex}"${fillOpacityAttribute}/>`;
 }
 
 /**

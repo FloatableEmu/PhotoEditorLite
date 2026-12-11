@@ -57,8 +57,23 @@
       </section>
       <aside class="side-panels">
       <section class="layer-panel" id="layer-panel" aria-label="Layers">
-        <h2>Layers</h2>
+        <div class="layer-panel-header">
+          <h2>Layers</h2>
+          <button type="button" class="layer-menu-button" id="layer-menu-button" title="Layer menu (or right-click a layer)" aria-haspopup="menu">⋯</button>
+        </div>
         <ol class="layer-list" id="layer-list"></ol>
+        <div class="layer-menu" id="layer-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-layer-command="new-blank">New blank layer</button>
+          <button type="button" role="menuitem" data-layer-command="new-color">New colour layer</button>
+          <button type="button" role="menuitem" data-layer-command="change-color">Change colour…</button>
+          <hr />
+          <button type="button" role="menuitem" data-layer-command="toggle-lock">Lock</button>
+          <button type="button" role="menuitem" data-layer-command="group">Group layers (Ctrl+G)</button>
+          <button type="button" role="menuitem" data-layer-command="ungroup">Ungroup (Ctrl+Shift+G)</button>
+          <hr />
+          <button type="button" role="menuitem" data-layer-command="delete">Delete</button>
+        </div>
+        <input type="color" class="layer-color-input" id="layer-color-input" tabindex="-1" aria-hidden="true" />
         <div class="layer-controls">
           <label>Opacity <input type="range" id="layer-opacity" min="0" max="100" value="100" /></label>
           <div class="layer-buttons">
