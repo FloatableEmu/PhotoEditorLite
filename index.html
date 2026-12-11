@@ -37,6 +37,7 @@
         <label title="Fill colour">Colour <input type="color" id="fill-color" value="#000000" /></label>
         <label title="How different a colour may be (0–255) and still be filled">Tolerance <input type="number" id="fill-tolerance" min="0" max="255" step="1" value="32" /></label>
         <label title="On: only the connected area you click. Off: every matching pixel in the layer."><input type="checkbox" id="fill-contiguous" checked /> Contiguous</label>
+        <label title="Colours up to this far past the tolerance (0–255) get a partial fill, so anti-aliased outlines blend without halos. 0 = hard cut.">Edge blend <input type="number" id="fill-edge-blend" min="0" max="255" step="1" value="0" /></label>
         <label title="Softens the fill's edge over about this many pixels (0 = hard edge)">Feather <input type="number" id="fill-feather" min="0" max="250" step="1" value="0" /> px</label>
         <span class="options-hint">Fills the selected layer only. Settings… chooses whether it paints the layer or a new layer.</span>
       </span>

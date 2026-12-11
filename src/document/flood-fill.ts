@@ -22,7 +22,17 @@ export interface FillOptions {
   readonly tolerance: number;
   /** True: only pixels connected to the clicked one. False: every matching pixel. */
   readonly contiguous: boolean;
+  /**
+   * Colour band (0..255) just past the tolerance that is filled partially:
+   * a pixel 1 step past the tolerance is filled almost fully, one at the far
+   * end of the band only faintly. Blends anti-aliased outlines without halos.
+   * 0 = hard cut at the tolerance.
+   */
+  readonly edgeBlend: number;
 }
+
+/** Mask value of a pixel that is filled completely. */
+export const FULL_FILL_STRENGTH = 255;
 
 /** A straight-alpha RGBA8 image held in CPU memory. */
 export interface RgbaImage {
@@ -34,6 +44,8 @@ export interface RgbaImage {
 
 /** Largest tolerance value (matches everything). */
 export const MAX_FILL_TOLERANCE = 255;
+/** Largest edge blend band. */
+export const MAX_EDGE_BLEND = 255;
 
 /**
  * Finds which source pixel of a layer lies under a document point.
@@ -71,32 +83,91 @@ export function computeFillRegion(layer: ImageLayer): Rect {
 }
 
 /**
- * Marks the pixels a paint bucket click would fill.
+ * Works out how strongly each pixel is filled by a paint bucket click.
+ * Pixels within the tolerance are filled completely. With an edge blend,
+ * pixels a little past the tolerance get a partial fill; in contiguous mode
+ * only those touching the fully filled area (8 neighbours), so the blend
+ * hugs the fill's edge and cannot leak through outlines.
  * Fully transparent pixels all count as the same colour, whatever RGB they hold.
  * @param image - Layer pixels.
  * @param region - Integer rectangle the fill is limited to.
  * @param seed - Clicked pixel (must lie inside region).
- * @param options - Tolerance and contiguous mode.
- * @returns One byte per image pixel: 1 = fill, 0 = keep.
+ * @param options - Tolerance, contiguous mode and edge blend.
+ * @returns One byte per image pixel: 0 = keep, FULL_FILL_STRENGTH = fill, between = partial.
  */
 export function computeFillMask(image: RgbaImage, region: Rect, seed: Point, options: FillOptions): Uint8Array {
   const mask = new Uint8Array(image.width * image.height);
-  const seedIndex = seed.y * image.width + seed.x;
-  const targetColor = readPixel(image.pixels, seedIndex);
-  const isMatch = (pixelIndex: number): boolean => pixelMatchesColor(image.pixels, pixelIndex, targetColor, options.tolerance);
+  const targetColor = readPixel(image.pixels, seed.y * image.width + seed.x);
+  const distanceTo = (pixelIndex: number): number => computeColorDistance(image.pixels, pixelIndex, targetColor);
+  const isMatch = (pixelIndex: number): boolean => distanceTo(pixelIndex) <= options.tolerance;
   if (options.contiguous) {
     fillContiguousRuns(image.width, region, seed, mask, isMatch);
   } else {
-    for (let rowIndex = region.y; rowIndex < region.y + region.height; rowIndex += 1) {
-      for (let columnIndex = region.x; columnIndex < region.x + region.width; columnIndex += 1) {
-        const pixelIndex = rowIndex * image.width + columnIndex;
-        if (isMatch(pixelIndex)) {
-          mask[pixelIndex] = 1;
+    forEachRegionPixel(image.width, region, (pixelIndex) => {
+      if (isMatch(pixelIndex)) {
+        mask[pixelIndex] = FULL_FILL_STRENGTH;
+      }
+    });
+  }
+  if (options.edgeBlend > 0) {
+    addEdgeBlend(image.width, region, mask, distanceTo, options);
+  }
+  return mask;
+}
+
+/**
+ * Gives partial strength to pixels whose colour distance lies in the band
+ * (tolerance, tolerance + edgeBlend]. Strength falls linearly across the band.
+ * Only reads FULL_FILL_STRENGTH neighbours, so pixels added here never
+ * extend the blend further.
+ */
+function addEdgeBlend(
+  imageWidth: number,
+  region: Rect,
+  mask: Uint8Array,
+  distanceTo: (pixelIndex: number) => number,
+  options: FillOptions,
+): void {
+  const bandWidth = Math.min(MAX_EDGE_BLEND, options.edgeBlend);
+  const regionRight = region.x + region.width - 1;
+  const regionBottom = region.y + region.height - 1;
+  const touchesFullFill = (columnIndex: number, rowIndex: number): boolean => {
+    for (let neighbourY = Math.max(region.y, rowIndex - 1); neighbourY <= Math.min(regionBottom, rowIndex + 1); neighbourY += 1) {
+      for (let neighbourX = Math.max(region.x, columnIndex - 1); neighbourX <= Math.min(regionRight, columnIndex + 1); neighbourX += 1) {
+        if (mask[neighbourY * imageWidth + neighbourX] === FULL_FILL_STRENGTH) {
+          return true;
         }
       }
     }
+    return false;
+  };
+  forEachRegionPixel(imageWidth, region, (pixelIndex, columnIndex, rowIndex) => {
+    if (mask[pixelIndex]) {
+      return;
+    }
+    const distancePastTolerance = distanceTo(pixelIndex) - options.tolerance;
+    if (distancePastTolerance <= 0 || distancePastTolerance > bandWidth) {
+      return;
+    }
+    if (options.contiguous && !touchesFullFill(columnIndex, rowIndex)) {
+      return;
+    }
+    // 1 step past the tolerance -> nearly full; at the end of the band -> faint (never 0 or full).
+    mask[pixelIndex] = Math.max(1, Math.round((FULL_FILL_STRENGTH * (bandWidth + 1 - distancePastTolerance)) / (bandWidth + 1)));
+  });
+}
+
+/** Calls back for every pixel of a region, in reading order. */
+function forEachRegionPixel(
+  imageWidth: number,
+  region: Rect,
+  visit: (pixelIndex: number, columnIndex: number, rowIndex: number) => void,
+): void {
+  for (let rowIndex = region.y; rowIndex < region.y + region.height; rowIndex += 1) {
+    for (let columnIndex = region.x; columnIndex < region.x + region.width; columnIndex += 1) {
+      visit(rowIndex * imageWidth + columnIndex, columnIndex, rowIndex);
+    }
   }
-  return mask;
 }
 
 /**
@@ -128,7 +199,7 @@ function fillContiguousRuns(
     while (runRight < regionRight && !mask[rowStart + runRight + 1] && isMatch(rowStart + runRight + 1)) {
       runRight += 1;
     }
-    mask.fill(1, rowStart + runLeft, rowStart + runRight + 1);
+    mask.fill(FULL_FILL_STRENGTH, rowStart + runLeft, rowStart + runRight + 1);
     // Queue one seed per matching stretch in the neighbouring rows (4-connected).
     for (const neighbourY of [rowY - 1, rowY + 1]) {
       if (neighbourY < region.y || neighbourY > regionBottom) {
@@ -191,7 +262,7 @@ export function computeFillCoverage(mask: Uint8Array, imageWidth: number, region
   for (let rowIndex = 0; rowIndex < box.height; rowIndex += 1) {
     const maskRowStart = (box.y + rowIndex) * imageWidth + box.x;
     for (let columnIndex = 0; columnIndex < box.width; columnIndex += 1) {
-      values[rowIndex * box.width + columnIndex] = mask[maskRowStart + columnIndex]!;
+      values[rowIndex * box.width + columnIndex] = mask[maskRowStart + columnIndex]! / FULL_FILL_STRENGTH;
     }
   }
   if (passRadius > 0) {
@@ -350,12 +421,14 @@ export function parseHexColor(hexColor: string): RgbaColor {
 
 /**
  * @param mask - Output of computeFillMask.
- * @returns How many pixels the fill would change.
+ * @returns How many pixels the fill would change, fully or partly.
  */
 export function countMaskedPixels(mask: Uint8Array): number {
   let maskedCount = 0;
-  for (const isMasked of mask) {
-    maskedCount += isMasked;
+  for (const strength of mask) {
+    if (strength > 0) {
+      maskedCount += 1;
+    }
   }
   return maskedCount;
 }
@@ -367,20 +440,21 @@ function readPixel(pixels: Uint8Array, pixelIndex: number): RgbaColor {
 }
 
 /**
- * Compares a pixel with a colour within a tolerance, reading bytes directly
- * (this runs once per pixel, so it allocates nothing). Two fully transparent
- * pixels always match: their RGB is invisible and often arbitrary.
+ * Colour distance between a pixel and a colour: the largest difference of
+ * any RGBA channel, 0..255. Reads bytes directly (this runs once per pixel,
+ * so it allocates nothing). Two fully transparent pixels are distance 0:
+ * their RGB is invisible and often arbitrary.
  */
-function pixelMatchesColor(pixels: Uint8Array, pixelIndex: number, target: RgbaColor, tolerance: number): boolean {
+function computeColorDistance(pixels: Uint8Array, pixelIndex: number, target: RgbaColor): number {
   const byteIndex = pixelIndex * 4;
   const alpha = pixels[byteIndex + 3]!;
   if (alpha === 0 && target.alpha === 0) {
-    return true;
+    return 0;
   }
-  return (
-    Math.abs(pixels[byteIndex]! - target.red) <= tolerance &&
-    Math.abs(pixels[byteIndex + 1]! - target.green) <= tolerance &&
-    Math.abs(pixels[byteIndex + 2]! - target.blue) <= tolerance &&
-    Math.abs(alpha - target.alpha) <= tolerance
+  return Math.max(
+    Math.abs(pixels[byteIndex]! - target.red),
+    Math.abs(pixels[byteIndex + 1]! - target.green),
+    Math.abs(pixels[byteIndex + 2]! - target.blue),
+    Math.abs(alpha - target.alpha),
   );
 }

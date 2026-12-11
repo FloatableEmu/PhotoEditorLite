@@ -38,13 +38,13 @@ function imageFromRows(rows: readonly string[]): RgbaImage {
 function maskToRows(mask: Uint8Array, width: number): string[] {
   const rows: string[] = [];
   for (let start = 0; start < mask.length; start += width) {
-    rows.push([...mask.subarray(start, start + width)].join(""));
+    rows.push([...mask.subarray(start, start + width)].map((strength) => (strength === 255 ? "1" : strength === 0 ? "0" : "~")).join(""));
   }
   return rows;
 }
 
 const fullRegion = (image: RgbaImage) => ({ x: 0, y: 0, width: image.width, height: image.height });
-const exact = { tolerance: 0, contiguous: true };
+const exact = { tolerance: 0, contiguous: true, edgeBlend: 0 };
 
 describe("flood fill mask", () => {
   it("stops at a wall when contiguous", () => {
@@ -55,7 +55,7 @@ describe("flood fill mask", () => {
 
   it("fills every matching pixel when not contiguous", () => {
     const image = imageFromRows(["..#..", "..#.."]);
-    const mask = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, { tolerance: 0, contiguous: false });
+    const mask = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, { tolerance: 0, contiguous: false, edgeBlend: 0 });
     expect(maskToRows(mask, 5)).toEqual(["11011", "11011"]);
   });
 
@@ -74,7 +74,7 @@ describe("flood fill mask", () => {
   it("includes similar colours within the tolerance only", () => {
     const image = imageFromRows(["..g##"]);
     const strict = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, exact);
-    const loose = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, { tolerance: 5, contiguous: true });
+    const loose = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, { tolerance: 5, contiguous: true, edgeBlend: 0 });
     expect(maskToRows(strict, 5)).toEqual(["11000"]);
     expect(maskToRows(loose, 5)).toEqual(["11100"]);
   });
@@ -90,17 +90,53 @@ describe("flood fill mask", () => {
     const image = imageFromRows(["....", "....", "...."]);
     const region = { x: 1, y: 1, width: 2, height: 2 };
     const contiguousMask = computeFillMask(image, region, { x: 1, y: 1 }, exact);
-    const globalMask = computeFillMask(image, region, { x: 1, y: 1 }, { tolerance: 0, contiguous: false });
+    const globalMask = computeFillMask(image, region, { x: 1, y: 1 }, { tolerance: 0, contiguous: false, edgeBlend: 0 });
     expect(maskToRows(contiguousMask, 4)).toEqual(["0000", "0110", "0110"]);
     expect(maskToRows(globalMask, 4)).toEqual(["0000", "0110", "0110"]);
     expect(countMaskedPixels(contiguousMask)).toBe(4);
   });
 });
 
+describe("edge blend by colour closeness", () => {
+  /** One row of grey levels, all opaque. */
+  const greyRow = (levels: number[]): RgbaImage => {
+    const pixels = new Uint8Array(levels.length * 4);
+    levels.forEach((level, index) => pixels.set([level, level, level, 255], index * 4));
+    return { width: levels.length, height: 1, pixels };
+  };
+
+  it("partly fills pixels just past the tolerance, weaker the further they are", () => {
+    // Clicked white; anti-aliased edge 245, 235, then a black outline.
+    const image = greyRow([255, 255, 245, 235, 0]);
+    const mask = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, { tolerance: 5, contiguous: false, edgeBlend: 40 });
+    expect(mask[0]).toBe(255);
+    expect(mask[1]).toBe(255);
+    // 245 is 5 past the tolerance, 235 is 15 past: both partial, the first stronger.
+    expect(mask[2]!).toBeGreaterThan(mask[3]!);
+    expect(mask[3]!).toBeGreaterThan(0);
+    expect(mask[2]!).toBeLessThan(255);
+    expect(mask[4]).toBe(0); // black is far outside the band
+  });
+
+  it("only blends pixels touching the full fill when contiguous, so it cannot leak", () => {
+    // 245 next to the fill blends; the 245 beyond the outline stays untouched.
+    const image = greyRow([255, 255, 245, 0, 245, 255]);
+    const mask = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, { tolerance: 0, contiguous: true, edgeBlend: 20 });
+    expect(maskToRows(mask, 6)).toEqual(["11~000"]);
+  });
+
+  it("changes nothing when set to 0", () => {
+    const image = greyRow([255, 250, 0]);
+    const mask = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, exact);
+    expect(maskToRows(mask, 3)).toEqual(["100"]);
+    expect(countMaskedPixels(mask)).toBe(1);
+  });
+});
+
 describe("applying a fill", () => {
   const red = { red: 255, green: 0, blue: 0, alpha: 255 };
   const hardCoverage = (mask: number[], width: number) =>
-    computeFillCoverage(new Uint8Array(mask), width, { x: 0, y: 0, width, height: mask.length / width }, 0)!;
+    computeFillCoverage(new Uint8Array(mask.map((isFilled) => isFilled * 255)), width, { x: 0, y: 0, width, height: mask.length / width }, 0)!;
 
   it("paints over a copy and leaves the original untouched", () => {
     const image = imageFromRows([".#"]);
@@ -130,7 +166,7 @@ describe("feathering", () => {
   const width = 20;
   const height = 5;
   const region = { x: 0, y: 0, width, height };
-  const halfMask = new Uint8Array(width * height).map((_, pixelIndex) => (pixelIndex % width < 10 ? 1 : 0));
+  const halfMask = new Uint8Array(width * height).map((_, pixelIndex) => (pixelIndex % width < 10 ? 255 : 0));
 
   it("fades the edge smoothly across both sides of it", () => {
     const coverage = computeFillCoverage(halfMask, width, region, 4)!;

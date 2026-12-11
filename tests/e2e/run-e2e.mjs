@@ -386,6 +386,22 @@ async function main() {
     check("non-contiguous fill with tolerance 0 matches exact colours everywhere", globalDifferences.length === 0, globalDifferences.slice(0, 3).join("; "));
     await fillPage.keyboard.press("Control+z");
 
+    // 6b2. Edge blend 10 at tolerance 0: the near-white (250) pixel inside the
+    //      area gets a partial fill; the black wall is far outside the band.
+    await fillPage.check("#fill-contiguous");
+    await fillPage.fill("#fill-edge-blend", "10");
+    await clickFillPixel(1, 1);
+    const edgeBlendExport = await exportAndDecode(fillPage, "fill-edge-blend.png");
+    const edgeBlendPixel = (pixelX, pixelY) => [...edgeBlendExport.pixels.subarray((pixelY * 16 + pixelX) * 4, (pixelY * 16 + pixelX) * 4 + 4)].join(",");
+    const blendedPixel = edgeBlendPixel(2, 2).split(",").map(Number);
+    check(
+      "edge blend partly fills colours just past the tolerance",
+      edgeBlendPixel(1, 1) === "255,0,0,255" && blendedPixel[0] >= 250 && blendedPixel[1] > 0 && blendedPixel[1] < 250 && blendedPixel[1] === blendedPixel[2] && edgeBlendPixel(7, 5) === "0,0,0,255" && edgeBlendPixel(12, 5) === "255,255,255,255",
+      `${edgeBlendPixel(1, 1)} | ${edgeBlendPixel(2, 2)} | ${edgeBlendPixel(7, 5)} | ${edgeBlendPixel(12, 5)}`,
+    );
+    await fillPage.keyboard.press("Control+z");
+    await fillPage.fill("#fill-edge-blend", "0");
+
     // 6c. Setting on: the fill goes on a new layer above; the original layer is untouched.
     await fillPage.check("#fill-contiguous");
     await fillPage.click('[data-action="open-settings"]');

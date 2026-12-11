@@ -81,6 +81,7 @@ Press **G**, or click the paint bucket icon in the tool bar on the left. Select 
 - **Colour** is the fill colour (opaque).
 - **Tolerance** (0–255, default 32) is how far each channel (red, green, blue, alpha) may differ from the clicked pixel and still be filled. 0 fills only the exact colour. All fully transparent pixels count as the same colour.
 - **Contiguous** on fills only the connected area you clicked. Off fills every matching pixel in the layer.
+- **Edge blend** (0–255, default 0) is a colour margin just past the tolerance. Pixels within it get a **partial** fill: almost full one step past the tolerance, fading to nothing at the end of the margin. That fills cleanly into anti-aliased outlines without leaving a light halo. With Contiguous on, only pixels touching the filled area are blended, so the blend cannot leak through an outline.
 - **Feather** (0–250 px, default 0) softens the fill's edge. The fill fades out over roughly that many pixels on each side of the edge, measured in the layer's own pixels. Where the fill reaches the layer's edge, it stays solid. With "fills on a new layer" on, the soft edge becomes the new layer's transparency.
 - The fill stays inside the layer's crop and follows its transform, so it works on rotated or distorted layers.
 - **Settings… → "Paint Bucket fills on a new layer"** decides what a fill changes. Off (the default) paints the layer's own pixels. On puts the fill on a new layer named "*layer* fill" right above, lined up pixel for pixel, and leaves the original untouched. The setting is remembered.

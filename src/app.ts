@@ -17,6 +17,7 @@ import {
   MAX_FILL_TOLERANCE,
   computeFillMask,
   computeFillRegion,
+  MAX_EDGE_BLEND,
   MAX_FEATHER_RADIUS_PX,
   computeFillCoverage,
   createImageFromCoverage,
@@ -251,7 +252,7 @@ export class PhotoshopLiteApp {
 
   /**
    * Reads the Paint Bucket options from the options bar.
-   * @returns Fill colour, mask options (tolerance, contiguous) and feather radius in source pixels.
+   * @returns Fill colour, mask options (tolerance, contiguous, edge blend) and feather radius in source pixels.
    */
   private readFillOptions(): { fillColor: RgbaColor; fillOptions: FillOptions; featherRadius: number } {
     const colorInput = this.optionsBar.querySelector<HTMLInputElement>("#fill-color");
@@ -261,6 +262,7 @@ export class PhotoshopLiteApp {
       fillOptions: {
         tolerance: readWholeNumberInput(this.optionsBar.querySelector("#fill-tolerance"), 0, MAX_FILL_TOLERANCE, DEFAULT_FILL_TOLERANCE),
         contiguous: contiguousInput?.checked ?? true,
+        edgeBlend: readWholeNumberInput(this.optionsBar.querySelector("#fill-edge-blend"), 0, MAX_EDGE_BLEND, 0),
       },
       featherRadius: readWholeNumberInput(this.optionsBar.querySelector("#fill-feather"), 0, MAX_FEATHER_RADIUS_PX, 0),
     };
