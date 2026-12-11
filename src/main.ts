@@ -31,6 +31,7 @@ function startApp(): void {
   try {
     new PhotoshopLiteApp({
       toolbar,
+      optionsBar: requireElement<HTMLElement>("options-bar"),
       viewport: {
         container: requireElement<HTMLElement>("viewport"),
         canvas: requireElement<HTMLCanvasElement>("render-canvas"),

@@ -21,12 +21,15 @@ import { StatusBar } from "./ui/status-bar";
 import { AssetPanel, type AssetPanelElements } from "./ui/asset-panel";
 import { createAssetLibrarySource, type AssetEntry } from "./platform/asset-library-source";
 import type { Point } from "./document/geometry";
-import { ToolState, type ToolKind, type TransformMode } from "./ui/tool-state";
+import { ToolState, type CropTarget, type ToolKind, type TransformMode } from "./ui/tool-state";
+import { cropCanvasToRect } from "./document/crop-operations";
 import { ViewportController, isTextEntryTarget, type ViewportElements } from "./ui/viewport-controller";
 
 /** All DOM elements the app needs. */
 export interface AppElements {
   readonly toolbar: HTMLElement;
+  /** Row under the toolbar holding the active tool's options. */
+  readonly optionsBar: HTMLElement;
   readonly viewport: ViewportElements;
   readonly layerPanel: LayerPanelElements;
   readonly assetPanel: AssetPanelElements;
@@ -79,8 +82,12 @@ export class PhotoshopLiteApp {
     this.undoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]');
     this.redoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="redo"]');
     this.attachToolbarHandlers(elements.toolbar);
-    this.toolState.subscribe(() => this.syncToolButtons(elements.toolbar));
-    this.syncToolButtons(elements.toolbar);
+    this.attachToolbarHandlers(elements.optionsBar);
+    this.toolState.subscribe(() => {
+      this.ensureCanvasCropBox();
+      this.syncToolButtons(elements.toolbar, elements.optionsBar);
+    });
+    this.syncToolButtons(elements.toolbar, elements.optionsBar);
     this.attachKeyboardShortcuts();
 
     this.viewport.zoomToFit();
@@ -100,20 +107,63 @@ export class PhotoshopLiteApp {
     this.refreshStatus();
   }
 
+  /** When the Crop tool targets the canvas, starts the crop box at the current canvas bounds. */
+  private ensureCanvasCropBox(): void {
+    const isCroppingCanvas = this.toolState.getTool() === "crop" && this.toolState.getCropTarget() === "canvas";
+    if (isCroppingCanvas && !this.toolState.getPendingCanvasCrop()) {
+      const document = this.store.getDocument();
+      this.toolState.setPendingCanvasCrop({ x: 0, y: 0, width: document.widthPx, height: document.heightPx });
+    }
+  }
+
+  /** Crops (or extends) the canvas to the crop box as one undo step. */
+  private applyCanvasCrop(): void {
+    const cropRect = this.toolState.getPendingCanvasCrop();
+    if (!cropRect) {
+      return;
+    }
+    this.store.applyChange((document) => cropCanvasToRect(document, cropRect));
+    // Restart the box at the new bounds so the user can keep refining.
+    this.toolState.setPendingCanvasCrop(null);
+    this.ensureCanvasCropBox();
+    this.viewport.zoomToFit();
+  }
+
+  /** Discards changes to the crop box. */
+  private cancelCanvasCrop(): void {
+    this.toolState.setPendingCanvasCrop(null);
+    this.ensureCanvasCropBox();
+  }
+
   /**
-   * Highlights the active tool and mode, and shows the transform options
-   * only while the Transform tool is active.
+   * Highlights the active tool, mode and crop target, and shows each tool's
+   * options only while that tool is active.
    */
-  private syncToolButtons(toolbar: HTMLElement): void {
+  private syncToolButtons(toolbar: HTMLElement, optionsBar: HTMLElement): void {
     const activeTool = this.toolState.getTool();
     const activeMode = this.toolState.getTransformMode();
+    const activeCropTarget = this.toolState.getCropTarget();
+    for (const targetButton of optionsBar.querySelectorAll<HTMLElement>("[data-crop-target]")) {
+      targetButton.classList.toggle("selected", targetButton.dataset.cropTarget === activeCropTarget);
+    }
+    const optionsHint = optionsBar.querySelector<HTMLElement>("#options-hint");
+    if (optionsHint) {
+      optionsHint.hidden = activeTool !== "move";
+    }
+    const cropOptions = optionsBar.querySelector<HTMLElement>("#crop-options");
+    if (cropOptions) {
+      cropOptions.hidden = activeTool !== "crop";
+    }
+    for (const canvasOnlyControl of optionsBar.querySelectorAll<HTMLButtonElement>("[data-canvas-crop-only]")) {
+      canvasOnlyControl.hidden = activeCropTarget !== "canvas";
+    }
     for (const toolButton of toolbar.querySelectorAll<HTMLElement>("[data-tool]")) {
       toolButton.classList.toggle("selected", toolButton.dataset.tool === activeTool);
     }
-    for (const modeButton of toolbar.querySelectorAll<HTMLElement>("[data-transform-mode]")) {
+    for (const modeButton of optionsBar.querySelectorAll<HTMLElement>("[data-transform-mode]")) {
       modeButton.classList.toggle("selected", modeButton.dataset.transformMode === activeMode);
     }
-    const transformOptions = toolbar.querySelector<HTMLElement>("#transform-options");
+    const transformOptions = optionsBar.querySelector<HTMLElement>("#transform-options");
     if (transformOptions) {
       transformOptions.hidden = activeTool !== "transform";
     }
@@ -303,7 +353,7 @@ export class PhotoshopLiteApp {
     return encodePngRgba8(document.widthPx, document.heightPx, straightPixels);
   }
 
-  /** Connects toolbar buttons (by data-action) to commands. */
+  /** Connects buttons in a bar (by data-action, data-tool, data-transform-mode, data-crop-target) to commands. */
   private attachToolbarHandlers(toolbar: HTMLElement): void {
     const actions: Record<string, () => void> = {
       "new-document": () => void this.startNewDocument(),
@@ -314,11 +364,18 @@ export class PhotoshopLiteApp {
       undo: () => this.store.undo(),
       redo: () => this.store.redo(),
       "reset-transform": () => this.resetActiveLayerTransform(),
+      "apply-crop": () => this.applyCanvasCrop(),
+      "cancel-crop": () => this.cancelCanvasCrop(),
     };
     toolbar.addEventListener("click", (event) => {
       const clickedElement = event.target as HTMLElement;
       const toolName = clickedElement.closest<HTMLElement>("[data-tool]")?.dataset.tool;
       const modeName = clickedElement.closest<HTMLElement>("[data-transform-mode]")?.dataset.transformMode;
+      const cropTargetName = clickedElement.closest<HTMLElement>("[data-crop-target]")?.dataset.cropTarget;
+      if (cropTargetName) {
+        this.toolState.setCropTarget(cropTargetName as CropTarget);
+        return;
+      }
       if (toolName) {
         this.toolState.setTool(toolName as ToolKind);
         return;
@@ -333,7 +390,7 @@ export class PhotoshopLiteApp {
     });
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, V (move), T or Ctrl+T (transform). */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, V (move), T or Ctrl+T (transform), C (crop), Enter/Esc (apply/cancel crop). */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isTextEntryTarget(event.target)) {
@@ -351,8 +408,15 @@ export class PhotoshopLiteApp {
         delete: () => this.layerPanel.deleteActiveLayer(),
         v: () => this.toolState.setTool("move"),
         t: () => this.toolState.setTool("transform"),
+        c: () => this.toolState.setTool("crop"),
+
         "Ctrl+t": () => this.toolState.setTool("transform"),
       };
+      // Enter / Esc belong to the Crop tool only, so they keep their normal meaning elsewhere.
+      if (this.toolState.getTool() === "crop") {
+        shortcuts.enter = () => this.applyCanvasCrop();
+        shortcuts.escape = () => this.cancelCanvasCrop();
+      }
       const shortcut = shortcuts[shortcutKey];
       if (shortcut) {
         event.preventDefault();

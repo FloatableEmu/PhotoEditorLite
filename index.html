@@ -17,17 +17,28 @@
       <span class="toolbar-separator"></span>
       <button type="button" data-tool="move" title="Move tool (V): drag layers">Move</button>
       <button type="button" data-tool="transform" title="Transform tool (T): resize, rotate, skew, distort">Transform</button>
-      <span class="transform-options" id="transform-options" hidden>
+      <button type="button" data-tool="crop" title="Crop tool (C): crop the canvas or a layer">Crop</button>
+      <span class="toolbar-spacer"></span>
+      <button type="button" data-action="zoom-to-fit" title="Fit the document in the window">Fit</button>
+      <button type="button" data-action="zoom-actual" title="Zoom to 100%">100%</button>
+    </header>
+    <!-- Options for the active tool live on their own row so the layout never shifts. -->
+    <nav class="options-bar" id="options-bar" aria-label="Tool options">
+      <span class="options-hint" id="options-hint">Move tool: drag layers. Space+drag or middle mouse pans, wheel zooms.</span>
+      <span class="tool-options" id="transform-options" hidden>
         <button type="button" data-transform-mode="free" title="Handles resize (Shift keeps proportions, Alt from centre). Ctrl+corner distorts, Ctrl+edge skews. Drag outside the box to rotate (Shift snaps 15°).">Free</button>
         <button type="button" data-transform-mode="rotate" title="Any handle rotates around the centre (Shift snaps 15°)">Rotate</button>
         <button type="button" data-transform-mode="skew" title="Edge handles slide their edge">Skew</button>
         <button type="button" data-transform-mode="distort" title="Corner and edge handles move freely (perspective)">Distort</button>
         <button type="button" data-action="reset-transform" title="Restore the layer's original size and orientation">Reset</button>
       </span>
-      <span class="toolbar-spacer"></span>
-      <button type="button" data-action="zoom-to-fit" title="Fit the document in the window">Fit</button>
-      <button type="button" data-action="zoom-actual" title="Zoom to 100%">100%</button>
-    </header>
+      <span class="tool-options" id="crop-options" hidden>
+        <button type="button" data-crop-target="canvas" title="Crop or extend the whole canvas. Drag the box, then Apply (Enter).">Canvas</button>
+        <button type="button" data-crop-target="layer" title="Drag the active layer's handles to crop it. Drag back out to restore.">Layer</button>
+        <button type="button" data-action="apply-crop" data-canvas-crop-only title="Apply the canvas crop (Enter)">Apply</button>
+        <button type="button" data-action="cancel-crop" data-canvas-crop-only title="Reset the crop box (Esc)">Cancel</button>
+      </span>
+    </nav>
     <main class="workspace">
       <section class="viewport" id="viewport" aria-label="Canvas">
         <canvas id="render-canvas"></canvas>

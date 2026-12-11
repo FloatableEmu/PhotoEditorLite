@@ -209,6 +209,47 @@ async function main() {
     check("hidden layer is excluded from export", describeDifferences(hiddenExport.pixels, baseExpected, 64).length === 0);
     await page.click('.layer-item:first-child .visibility-toggle');
 
+    // 3b. Layer crop: drag the overlay's right edge (doc x 52) to x 42 -> keeps source columns 0..9.
+    await page.keyboard.press("c");
+    await page.click('[data-crop-target="layer"]');
+    await page.mouse.move(documentOriginX + 52, documentOriginY + 17);
+    await page.mouse.down();
+    await page.mouse.move(documentOriginX + 47, documentOriginY + 17, { steps: 3 });
+    await page.mouse.move(documentOriginX + 42, documentOriginY + 17, { steps: 3 });
+    await page.mouse.up();
+    const layerCropExport = await exportAndDecode(page, "layer-cropped.png");
+    const halfOverlay = new Uint8Array(20 * 10 * 4);
+    for (let rowIndex = 0; rowIndex < 20; rowIndex += 1) {
+      halfOverlay.set(overlayExpected.subarray(rowIndex * 80, rowIndex * 80 + 40), rowIndex * 40);
+    }
+    const layerCropExpected = compositeOpaque(baseExpected, 64, halfOverlay, 10, 20, 32, 7);
+    const layerCropDifferences = describeDifferences(layerCropExport.pixels, layerCropExpected, 64);
+    check("layer crop trims the layer to whole source pixels", layerCropDifferences.length === 0, layerCropDifferences.slice(0, 4).join("; "));
+    await page.keyboard.press("Control+z");
+
+    // 3c. Canvas crop: drag the box's top-left corner from (0,0) to (10,5), press Enter.
+    await page.click('[data-crop-target="canvas"]');
+    await page.mouse.move(documentOriginX, documentOriginY);
+    await page.mouse.down();
+    await page.mouse.move(documentOriginX + 5, documentOriginY + 2, { steps: 3 });
+    await page.mouse.move(documentOriginX + 10, documentOriginY + 5, { steps: 3 });
+    await page.mouse.up();
+    await page.keyboard.press("Enter");
+    const canvasCropStatus = await page.textContent("#status-bar");
+    const canvasCropExport = await exportAndDecode(page, "canvas-cropped.png");
+    const canvasCropExpected = new Uint8Array(54 * 43 * 4);
+    for (let rowIndex = 0; rowIndex < 43; rowIndex += 1) {
+      const sourceStart = ((rowIndex + 5) * 64 + 10) * 4;
+      canvasCropExpected.set(expectedComposite.subarray(sourceStart, sourceStart + 54 * 4), rowIndex * 54 * 4);
+    }
+    const canvasCropDifferences = canvasCropExport.width === 54 ? describeDifferences(canvasCropExport.pixels, canvasCropExpected, 54) : ["wrong size"];
+    check("canvas crop resizes the canvas and keeps pixels in place", canvasCropStatus.includes("54 × 43") && canvasCropDifferences.length === 0, `${canvasCropExport.width}x${canvasCropExport.height} ${canvasCropDifferences.slice(0, 3).join("; ")}`);
+    await page.keyboard.press("Control+z");
+    const restoredStatus = await page.textContent("#status-bar");
+    check("undo restores the canvas size", restoredStatus.includes("64 × 48"), restoredStatus);
+    await page.keyboard.press("v");
+    await page.click('[data-action="zoom-to-fit"]');
+
     // 4. Reordering: move the overlay below the base. Base pixels with alpha 255
     //    now cover it; spot-check one fully opaque base pixel inside the overlay area.
     await page.click('[data-action="layer-down"]');
