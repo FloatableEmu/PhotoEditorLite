@@ -18,9 +18,11 @@
       <button type="button" data-tool="move" title="Move tool (V): drag layers">Move</button>
       <button type="button" data-tool="transform" title="Transform tool (T): resize, rotate, skew, distort">Transform</button>
       <button type="button" data-tool="crop" title="Crop tool (C): crop a layer, or resize the canvas">Crop</button>
+      <button type="button" data-tool="fill" title="Paint Bucket (G): fill an area of the selected layer">Fill</button>
       <span class="toolbar-spacer"></span>
       <button type="button" data-action="zoom-to-fit" title="Fit the document in the window">Fit</button>
       <button type="button" data-action="zoom-actual" title="Zoom to 100%">100%</button>
+      <button type="button" data-action="open-settings" title="Settings">Settings…</button>
     </header>
     <!-- Options for the active tool live on their own row so the layout never shifts. -->
     <nav class="options-bar" id="options-bar" aria-label="Tool options">
@@ -35,6 +37,12 @@
       <span class="tool-options" id="crop-options" hidden>
         <button type="button" data-action="open-canvas-size" title="Crop the canvas to its visible content, or set an exact pixel size">Canvas Size…</button>
         <span class="options-hint">Layer: drag the active layer's handles to crop it; the faded area is what gets hidden. Drag back out to restore.</span>
+      </span>
+      <span class="tool-options" id="fill-options" hidden>
+        <label title="Fill colour">Colour <input type="color" id="fill-color" value="#000000" /></label>
+        <label title="How different a colour may be (0–255) and still be filled">Tolerance <input type="number" id="fill-tolerance" min="0" max="255" step="1" value="32" /></label>
+        <label title="On: only the connected area you click. Off: every matching pixel in the layer."><input type="checkbox" id="fill-contiguous" checked /> Contiguous</label>
+        <span class="options-hint">Fills the selected layer only. Settings… chooses whether it paints the layer or a new layer.</span>
       </span>
     </nav>
     <main class="workspace">
@@ -70,7 +78,20 @@
       </aside>
     </main>
     <footer class="status-bar" id="status-bar"></footer>
-    <dialog class="canvas-size-dialog" id="canvas-size-dialog" aria-labelledby="canvas-size-title">
+    <dialog class="app-dialog" id="settings-dialog" aria-labelledby="settings-title">
+      <form method="dialog">
+        <h2 id="settings-title">Settings</h2>
+        <label class="dialog-choice" title="Off: the Paint Bucket changes the selected layer's pixels. On: each fill goes on a new layer above it.">
+          <input type="checkbox" data-setting="fillCreatesNewLayer" />
+          Paint Bucket fills on a new layer
+        </label>
+        <p class="dialog-note dialog-indent">Off: the fill changes the selected layer's own pixels.</p>
+        <div class="dialog-buttons">
+          <button type="submit">Close</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="canvas-size-dialog app-dialog" id="canvas-size-dialog" aria-labelledby="canvas-size-title">
       <form data-role="form">
         <h2 id="canvas-size-title">Canvas Size</h2>
         <p class="dialog-note">Current: <span data-role="current-size"></span></p>

@@ -147,6 +147,41 @@ export class WebGLRenderer {
   }
 
   /**
+   * Copies a pixel source back to CPU memory, exactly as uploaded
+   * (straight alpha, rows top to bottom). Used by the paint bucket, which
+   * needs the layer's own pixels. The caller owns the returned buffer and
+   * should drop it as soon as possible: it costs width * height * 4 bytes.
+   * @param sourceId - Source to read.
+   * @returns The pixels, or null when the source is unknown.
+   */
+  readPixelSource(sourceId: PixelSourceId): { width: number; height: number; pixels: Uint8Array } | null {
+    const entry = this.pixelSources.get(sourceId);
+    if (!entry) {
+      return null;
+    }
+    const gl = this.gl;
+    const framebuffer = gl.createFramebuffer();
+    if (!framebuffer) {
+      throw new Error("Could not allocate a framebuffer to read layer pixels.");
+    }
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, entry.texture, 0);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error(`Layer pixels cannot be read (framebuffer status 0x${status.toString(16)}).`);
+      }
+      const pixels = new Uint8Array(entry.width * entry.height * 4);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+      gl.readPixels(0, 0, entry.width, entry.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      return { width: entry.width, height: entry.height, pixels };
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(framebuffer);
+    }
+  }
+
+  /**
    * Frees textures that no longer appear in the given set.
    * @param referencedSourceIds - Sources still in use.
    */

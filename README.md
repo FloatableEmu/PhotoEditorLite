@@ -14,7 +14,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Undo/redo (50 steps; a drag or slider move is one step) | Done |
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Done (see "Using the Crop tool") |
-| Paint bucket fill | Planned |
+| Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
 | JPG export (default background #FFFFFF) and SVG export | Planned |
@@ -68,6 +68,19 @@ Press **C**, or click **Crop**.
   **Apply** (or Enter) applies; **Cancel** (or Esc) leaves the canvas unchanged.
 
 Both kinds of crop are **non-destructive**. A canvas crop only moves the canvas edges, so pixels outside the canvas still exist. A layer crop can be dragged back out to bring back pixels, all the way to the full original image. Every crop is a single undo step.
+
+## Using the Paint Bucket
+
+Press **G**, or click **Fill**. Select a layer first, then click inside it.
+
+- The fill only **compares colours on the selected layer** and only **changes the selected layer**. Other layers never affect where it spreads, and clicking never changes the selection.
+- **Colour** is the fill colour (opaque).
+- **Tolerance** (0–255, default 32) is how far each channel (red, green, blue, alpha) may differ from the clicked pixel and still be filled. 0 fills only the exact colour. All fully transparent pixels count as the same colour.
+- **Contiguous** on fills only the connected area you clicked. Off fills every matching pixel in the layer.
+- The fill stays inside the layer's crop and follows its transform, so it works on rotated or distorted layers.
+- **Settings… → "Paint Bucket fills on a new layer"** decides what a fill changes. Off (the default) paints the layer's own pixels. On puts the fill on a new layer named "*layer* fill" right above, lined up pixel for pixel, and leaves the original untouched. The setting is remembered.
+
+Every fill is one undo step.
 
 ## Assets panel
 
@@ -138,4 +151,5 @@ The design rests on these invariants:
 
 - **WebGL context loss.** If the GPU driver resets, layer textures are lost and you have to re-import. Recovering automatically would mean keeping CPU copies, which would double memory use.
 - **Downscaling images.** Images are sampled bilinearly with no mipmaps, so zooming far out of a large image can shimmer. Export at 1:1 is not affected.
+- **Paint Bucket memory.** A fill that paints the layer's own pixels makes a new copy of that layer's image, so undo can bring the old one back. Until those steps drop out of the 50-step history, each fill on a large image adds width × height × 4 bytes. For example, a 4000 × 3000 image adds about 48 MB per fill. The status bar shows the total.
 - **Hit testing.** Clicking selects a layer by its outline, not by its visible pixels.

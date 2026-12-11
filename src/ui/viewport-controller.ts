@@ -89,6 +89,8 @@ export class ViewportController {
   private readonly viewListeners = new Set<() => void>();
   /** Handles assets dragged in from the Assets panel. */
   private assetDropHandler: ((assetIndex: number, documentPoint: Point) => void) | null = null;
+  /** Handles Paint Bucket clicks. */
+  private fillHandler: ((documentPoint: Point) => void) | null = null;
 
   /**
    * @param elements - DOM elements of the viewport.
@@ -196,7 +198,7 @@ export class ViewportController {
       this.drawQuadOutline(cropPreview.fullSourceQuad, "crop-extent-outline");
     }
     this.drawQuadOutline(activeLayer.cornerQuad, "layer-outline");
-    if (this.toolState.getTool() !== "move") {
+    if (this.toolState.getTool() === "transform" || this.toolState.getTool() === "crop") {
       this.drawTransformHandles(activeLayer.cornerQuad);
     }
   }
@@ -299,6 +301,11 @@ export class ViewportController {
     }
     if (this.toolState.getTool() === "crop") {
       this.handleCropPointerDown(event, screenPoint, documentPoint);
+      return;
+    }
+    if (this.toolState.getTool() === "fill") {
+      // The fill only ever changes the active layer, so a click never changes the selection.
+      this.fillHandler?.(documentPoint);
       return;
     }
     const hitLayer = findTopmostLayerAtPoint(this.store.getDocument(), documentPoint);
@@ -462,7 +469,7 @@ export class ViewportController {
     const container = this.elements.container;
     const document = this.store.getDocument();
     const activeLayer = findLayerById(document, document.activeLayerId);
-    if (this.toolState.getTool() === "crop") {
+    if (this.toolState.getTool() === "crop" || this.toolState.getTool() === "fill") {
       container.style.cursor = "crosshair";
       return;
     }
@@ -518,6 +525,13 @@ export class ViewportController {
    */
   setAssetDropHandler(handler: (assetIndex: number, documentPoint: Point) => void): void {
     this.assetDropHandler = handler;
+  }
+
+  /**
+   * @param handler - Called with the document point of each Paint Bucket click.
+   */
+  setFillHandler(handler: (documentPoint: Point) => void): void {
+    this.fillHandler = handler;
   }
 
   /** Accepts image files dragged in from the OS and assets from the Assets panel. */

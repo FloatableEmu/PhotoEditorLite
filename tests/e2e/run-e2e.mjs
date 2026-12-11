@@ -186,6 +186,8 @@ async function main() {
     //     and by confirming the layer outline actually changed shape.
     await page.click('[data-transform-mode="distort"]');
     await page.click('[data-action="zoom-actual"]');
+    // The overlay is rebuilt on the next animation frame; let it settle before measuring.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const outlineBefore = await page.getAttribute(".layer-outline", "points");
     const handleBox = await page.locator(".transform-handle").nth(2).boundingBox();
     await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
@@ -320,6 +322,74 @@ async function main() {
 
     await page.click('[data-action="zoom-to-fit"]');
     await page.screenshot({ path: path.join(outputDirectory, "ui.png") });
+
+    // 6. Paint bucket, in a fresh page with the 16x12 fill fixture:
+    //    white, black wall at column 7, near-white (250) pixel at (2,2).
+    const fillPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    fillPage.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
+    fillPage.on("pageerror", (error) => consoleErrors.push(error.message));
+    await fillPage.goto(`http://localhost:${previewPort}/`);
+    await fillPage.evaluate(() => window.localStorage.clear());
+    await importFixture(fillPage, "fill.png", 1);
+    await fillPage.click('[data-action="zoom-actual"]');
+    const fillExpected = new Uint8Array(await readFile(path.join(fixtureDirectory, "fill.rgba")));
+    const fillViewport = await fillPage.locator("#viewport").boundingBox();
+    const fillOriginX = fillViewport.x + Math.round((fillViewport.width - 16) / 2);
+    const fillOriginY = fillViewport.y + Math.round((fillViewport.height - 12) / 2);
+    const clickFillPixel = (pixelX, pixelY) => fillPage.mouse.click(fillOriginX + pixelX + 0.5, fillOriginY + pixelY + 0.5);
+    /** Expected fixture with red painted wherever paintPixel(x, y) is true. */
+    const expectFillWithRed = (paintPixel) => {
+      const expected = new Uint8Array(fillExpected);
+      for (let pixelIndex = 0; pixelIndex < 16 * 12; pixelIndex += 1) {
+        if (paintPixel(pixelIndex % 16, Math.floor(pixelIndex / 16))) {
+          expected.set([255, 0, 0, 255], pixelIndex * 4);
+        }
+      }
+      return expected;
+    };
+    await fillPage.keyboard.press("g");
+    await fillPage.fill("#fill-color", "#ff0000");
+
+    // 6a. Contiguous, tolerance 32: the left area including the near-white pixel; the wall stops it.
+    await clickFillPixel(1, 1);
+    const contiguousExport = await exportAndDecode(fillPage, "fill-contiguous.png");
+    const contiguousDifferences = describeDifferences(contiguousExport.pixels, expectFillWithRed((pixelX) => pixelX < 7), 16);
+    const layerCountAfterFill = await fillPage.locator(".layer-item").count();
+    check("paint bucket fills the connected area of the layer itself", contiguousDifferences.length === 0 && layerCountAfterFill === 1, `${layerCountAfterFill} layers; ${contiguousDifferences.slice(0, 3).join("; ")}`);
+    await fillPage.keyboard.press("Control+z");
+    const undoneFillExport = await exportAndDecode(fillPage, "fill-undone.png");
+    check("undo restores the layer pixels exactly", describeDifferences(undoneFillExport.pixels, fillExpected, 16).length === 0);
+
+    // 6b. Not contiguous, tolerance 0: every pure-white pixel on both sides, but not the 250 grey.
+    await fillPage.fill("#fill-tolerance", "0");
+    await fillPage.uncheck("#fill-contiguous");
+    await clickFillPixel(1, 1);
+    const globalExport = await exportAndDecode(fillPage, "fill-global.png");
+    const globalDifferences = describeDifferences(globalExport.pixels, expectFillWithRed((pixelX, pixelY) => pixelX !== 7 && !(pixelX === 2 && pixelY === 2)), 16);
+    check("non-contiguous fill with tolerance 0 matches exact colours everywhere", globalDifferences.length === 0, globalDifferences.slice(0, 3).join("; "));
+    await fillPage.keyboard.press("Control+z");
+
+    // 6c. Setting on: the fill goes on a new layer above; the original layer is untouched.
+    await fillPage.check("#fill-contiguous");
+    await fillPage.click('[data-action="open-settings"]');
+    await fillPage.check('[data-setting="fillCreatesNewLayer"]');
+    await fillPage.click('#settings-dialog button[type="submit"]');
+    await clickFillPixel(12, 5);
+    await fillPage.waitForFunction(() => document.querySelectorAll(".layer-item").length === 2);
+    const layerNames = await fillPage.$$eval(".layer-item .layer-name", (elements) => elements.map((element) => element.textContent));
+    const newLayerExport = await exportAndDecode(fillPage, "fill-new-layer.png");
+    const newLayerDifferences = describeDifferences(newLayerExport.pixels, expectFillWithRed((pixelX) => pixelX > 7), 16);
+    await fillPage.click(".layer-item:first-child .visibility-toggle");
+    const originalOnlyExport = await exportAndDecode(fillPage, "fill-original-untouched.png");
+    check(
+      "fill-on-new-layer setting adds the fill above and leaves the layer untouched",
+      layerNames.join(",") === "fill fill,fill" && newLayerDifferences.length === 0 && describeDifferences(originalOnlyExport.pixels, fillExpected, 16).length === 0,
+      `${layerNames.join(",")}; ${newLayerDifferences.slice(0, 3).join("; ")}`,
+    );
+    const settingSurvivesReload = await fillPage.evaluate(() => JSON.parse(window.localStorage.getItem("photoeditorlite.settings")).fillCreatesNewLayer === true);
+    check("fill setting is saved", settingSurvivesReload);
+    await fillPage.close();
+
     check("no console errors", consoleErrors.length === 0, consoleErrors.join(" | "));
   } finally {
     await browser.close();

@@ -1,8 +1,9 @@
 /**
  * Which tool is active and how the Transform tool behaves. Kept separate from
  * the document because switching tools is not an edit and is never undone.
+ * (Fill options live in their options-bar inputs and are read on each click.)
  */
-export type ToolKind = "move" | "transform" | "crop";
+export type ToolKind = "move" | "transform" | "crop" | "fill";
 
 /**
  * Transform modes, mirroring Photoshop's Edit > Transform submenu.

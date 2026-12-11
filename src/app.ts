@@ -8,9 +8,23 @@ import { DocumentStore } from "./document/document-store";
 import {
   createEmptyDocument,
   createImageLayer,
+  findLayerById,
   type ImageDocument,
+  type ImageLayer,
 } from "./document/document-model";
-import { addLayerOnTop, resetLayerTransform } from "./document/layer-operations";
+import { addLayerOnTop, insertLayerAbove, replaceLayerPixelSource, resetLayerTransform } from "./document/layer-operations";
+import {
+  MAX_FILL_TOLERANCE,
+  computeFillMask,
+  computeFillRegion,
+  createImageFromMask,
+  mapDocumentPointToSourcePixel,
+  paintMaskOverImage,
+  parseHexColor,
+  type FillOptions,
+  type RgbaColor,
+} from "./document/flood-fill";
+import { AppSettings, bindSettingsDialog } from "./ui/app-settings";
 import { decodeImageBytes, getFileStem } from "./io/image-decoder";
 import { encodePngRgba8 } from "./io/png-encoder";
 import { createFileAccess, readBrowserFiles, type FileAccess, type PickedFile } from "./platform/file-access";
@@ -36,7 +50,11 @@ export interface AppElements {
   readonly assetPanel: AssetPanelElements;
   readonly statusBar: HTMLElement;
   readonly canvasSizeDialog: HTMLDialogElement;
+  readonly settingsDialog: HTMLDialogElement;
 }
+
+/** Tolerance used when the field is empty or not a number (Photoshop's default). */
+const DEFAULT_FILL_TOLERANCE = 32;
 
 const PNG_FILE_TYPE = { label: "PNG image", extension: "png", mimeType: "image/png" } as const;
 
@@ -50,6 +68,9 @@ export class PhotoshopLiteApp {
   private readonly assetPanel: AssetPanel;
   private readonly toolState = new ToolState();
   private readonly canvasSizeDialog: CanvasSizeDialog;
+  private readonly settings = new AppSettings();
+  private readonly openSettingsDialog: () => void;
+  private readonly optionsBar: HTMLElement;
   private pixelSourceSequence = 0;
   private importBatchSequence = 0;
   private readonly undoButton: HTMLButtonElement | null;
@@ -87,6 +108,9 @@ export class PhotoshopLiteApp {
     this.attachToolbarHandlers(elements.toolbar);
     this.attachToolbarHandlers(elements.optionsBar);
     this.canvasSizeDialog = new CanvasSizeDialog(elements.canvasSizeDialog);
+    this.openSettingsDialog = bindSettingsDialog(elements.settingsDialog, this.settings);
+    this.optionsBar = elements.optionsBar;
+    this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
     this.toolState.subscribe(() => this.syncToolButtons(elements.toolbar, elements.optionsBar));
     this.syncToolButtons(elements.toolbar, elements.optionsBar);
     this.attachKeyboardShortcuts();
@@ -146,10 +170,97 @@ export class PhotoshopLiteApp {
     for (const modeButton of optionsBar.querySelectorAll<HTMLElement>("[data-transform-mode]")) {
       modeButton.classList.toggle("selected", modeButton.dataset.transformMode === activeMode);
     }
+    const fillOptions = optionsBar.querySelector<HTMLElement>("#fill-options");
+    if (fillOptions) {
+      fillOptions.hidden = activeTool !== "fill";
+    }
     const transformOptions = optionsBar.querySelector<HTMLElement>("#transform-options");
     if (transformOptions) {
       transformOptions.hidden = activeTool !== "transform";
     }
+  }
+
+  /**
+   * Paint Bucket click. Compares colours on the active layer only and changes
+   * only that layer: either its own pixels or, when the setting is on, a new
+   * layer placed just above it with the same placement and crop. One undo step.
+   * @param documentPoint - Click position in document pixels.
+   */
+  private fillActiveLayerAt(documentPoint: Point): void {
+    const document = this.store.getDocument();
+    const activeLayer = findLayerById(document, document.activeLayerId);
+    if (!activeLayer || !activeLayer.visible) {
+      this.statusBar.showMessage("Select a visible layer to fill.", "warning");
+      return;
+    }
+    const seedPixel = mapDocumentPointToSourcePixel(activeLayer, documentPoint);
+    if (!seedPixel) {
+      this.statusBar.showMessage("Click inside the selected layer to fill it.", "warning");
+      return;
+    }
+    try {
+      const layerImage = this.renderer.readPixelSource(activeLayer.pixelSourceId);
+      if (!layerImage) {
+        return;
+      }
+      const { fillColor, fillOptions } = this.readFillOptions();
+      const fillMask = computeFillMask(layerImage, computeFillRegion(activeLayer), seedPixel, fillOptions);
+      const pixelSourceId = this.allocatePixelSourceId();
+      if (this.settings.get().fillCreatesNewLayer) {
+        const fillPixels = createImageFromMask(layerImage.width, layerImage.height, fillMask, fillColor);
+        this.renderer.uploadRgbaBytes(pixelSourceId, layerImage.width, layerImage.height, fillPixels);
+        const fillLayer = this.createFillLayer(activeLayer, pixelSourceId);
+        this.store.applyChange((currentDocument) => insertLayerAbove(currentDocument, fillLayer, activeLayer.id));
+      } else {
+        const filledPixels = paintMaskOverImage(layerImage, fillMask, fillColor);
+        this.renderer.uploadRgbaBytes(pixelSourceId, layerImage.width, layerImage.height, filledPixels);
+        this.store.applyChange((currentDocument) => replaceLayerPixelSource(currentDocument, activeLayer.id, pixelSourceId));
+      }
+    } catch (error) {
+      this.statusBar.showMessage(`Fill failed: ${describeError(error)}`, "error");
+    }
+  }
+
+  /**
+   * A new layer that lines up pixel for pixel with the layer it was filled from.
+   * @param sourceLayer - Layer whose placement and crop to copy.
+   * @param pixelSourceId - Pixels holding only the filled area.
+   * @returns The new layer.
+   */
+  private createFillLayer(sourceLayer: ImageLayer, pixelSourceId: string): ImageLayer {
+    const freshLayer = createImageLayer({
+      name: `${sourceLayer.name} fill`,
+      pixelSourceId,
+      sourceWidth: sourceLayer.sourceWidth,
+      sourceHeight: sourceLayer.sourceHeight,
+      positionX: 0,
+      positionY: 0,
+    });
+    return { ...freshLayer, sourceCrop: sourceLayer.sourceCrop, cornerQuad: sourceLayer.cornerQuad };
+  }
+
+  /**
+   * Reads the Paint Bucket options from the options bar.
+   * @returns Fill colour, and tolerance (whole number 0..255) and contiguous mode.
+   */
+  private readFillOptions(): { fillColor: RgbaColor; fillOptions: FillOptions } {
+    const colorInput = this.optionsBar.querySelector<HTMLInputElement>("#fill-color");
+    const toleranceInput = this.optionsBar.querySelector<HTMLInputElement>("#fill-tolerance");
+    const contiguousInput = this.optionsBar.querySelector<HTMLInputElement>("#fill-contiguous");
+    const typedTolerance = Math.round(Number(toleranceInput?.value));
+    const tolerance = Number.isFinite(typedTolerance) && toleranceInput?.value.trim() !== ""
+      ? Math.min(MAX_FILL_TOLERANCE, Math.max(0, typedTolerance))
+      : DEFAULT_FILL_TOLERANCE;
+    return {
+      fillColor: parseHexColor(colorInput?.value ?? "#000000"),
+      fillOptions: { tolerance, contiguous: contiguousInput?.checked ?? true },
+    };
+  }
+
+  /** @returns A new, unused pixel source id. */
+  private allocatePixelSourceId(): string {
+    this.pixelSourceSequence += 1;
+    return `source-${this.pixelSourceSequence}`;
   }
 
   /** Puts the active layer back to its original size and orientation. */
@@ -261,8 +372,7 @@ export class PhotoshopLiteApp {
     if (isFirstLayer) {
       this.store.applyChange(() => createEmptyDocument(sourceWidth, sourceHeight), { coalesceKey });
     }
-    this.pixelSourceSequence += 1;
-    const pixelSourceId = `source-${this.pixelSourceSequence}`;
+    const pixelSourceId = this.allocatePixelSourceId();
     try {
       this.renderer.uploadImageBitmap(pixelSourceId, bitmap);
     } finally {
@@ -348,6 +458,7 @@ export class PhotoshopLiteApp {
       redo: () => this.store.redo(),
       "reset-transform": () => this.resetActiveLayerTransform(),
       "open-canvas-size": () => void this.openCanvasSizeDialog(),
+      "open-settings": () => this.openSettingsDialog(),
     };
     toolbar.addEventListener("click", (event) => {
       const clickedElement = event.target as HTMLElement;
@@ -367,7 +478,7 @@ export class PhotoshopLiteApp {
     });
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, V (move), T or Ctrl+T (transform), C (crop). */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, V (move), T or Ctrl+T (transform), C (crop), G (paint bucket). */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -386,6 +497,7 @@ export class PhotoshopLiteApp {
         v: () => this.toolState.setTool("move"),
         t: () => this.toolState.setTool("transform"),
         c: () => this.toolState.setTool("crop"),
+        g: () => this.toolState.setTool("fill"),
         "Ctrl+t": () => this.toolState.setTool("transform"),
       };
       const shortcut = shortcuts[shortcutKey];

@@ -42,7 +42,10 @@ button:disabled { opacity: 0.4; cursor: default; }
 .options-bar { display: flex; gap: 4px; align-items: center; min-height: 34px; padding: 3px 6px; background: #262626; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; }
 .options-hint { color: #999; font-size: 12px; }
 .options-hint[hidden], .tool-options[hidden] { display: none; }
-.tool-options { display: flex; gap: 4px; }
+.tool-options { display: flex; gap: 4px; align-items: center; }
+.tool-options label { display: flex; gap: 4px; align-items: center; margin-right: 8px; }
+#fill-tolerance { width: 56px; }
+#fill-color { width: 32px; height: 22px; padding: 0; border: 1px solid var(--border); background: none; }
 .overlay .transform-handle { fill: #fff; stroke: var(--accent); stroke-width: 1; }
 .asset-panel { display: flex; flex-direction: column; min-height: 0; }
 .asset-header { display: grid; grid-template-columns: auto 1fr; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--border); }
@@ -57,9 +60,9 @@ button:disabled { opacity: 0.4; cursor: default; }
 .asset-thumbnail span { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #aaa; }
 .asset-thumbnail canvas.thumbnail-failed { background: repeating-linear-gradient(45deg, #522, #522 4px, #333 4px, #333 8px); }
 .overlay .crop-extent-outline { fill: none; stroke: #bbb; stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
-.canvas-size-dialog { background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; min-width: 340px; }
-.canvas-size-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
-.canvas-size-dialog h2 { font-size: 14px; margin: 0 0 8px; }
+.app-dialog { background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; min-width: 340px; }
+.app-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.app-dialog h2 { font-size: 14px; margin: 0 0 8px; }
 .dialog-note { color: #999; font-size: 12px; margin: 2px 0 8px; }
 .dialog-indent { margin-left: 22px; }
 .dialog-choice { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
