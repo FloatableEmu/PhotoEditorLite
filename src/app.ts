@@ -31,14 +31,17 @@ import {
 import { AppSettings, bindSettingsDialog } from "./ui/app-settings";
 import { decodeImageBytes, getFileStem } from "./io/image-decoder";
 import { encodePngRgba8 } from "./io/png-encoder";
-import { createFileAccess, readBrowserFiles, type FileAccess, type PickedFile } from "./platform/file-access";
+import { createFileAccess, readBrowserFiles, type FileAccess, type PickedFile, type SaveFileType } from "./platform/file-access";
+import { encodeJpeg, flattenOntoBackground } from "./export/jpeg-export";
+import { buildSvgDocument, computeAffineImageTransform, copyPixelRegion, type SvgLayerEntry } from "./export/svg-export";
+import { ExportDialog, type ExportChoice } from "./ui/export-dialog";
 import { confirmDestructiveAction } from "./platform/confirm-dialog";
 import { WebGLRenderer } from "./render/webgl-renderer";
 import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
 import { StatusBar } from "./ui/status-bar";
 import { AssetPanel, type AssetPanelElements } from "./ui/asset-panel";
 import { createAssetLibrarySource, type AssetEntry } from "./platform/asset-library-source";
-import type { Point } from "./document/geometry";
+import { getQuadBounds, type Point, type Rect } from "./document/geometry";
 import { ToolState, type ToolKind, type TransformMode } from "./ui/tool-state";
 import { computeVisibleLayersRegion, cropCanvasToRect } from "./document/crop-operations";
 import { CanvasSizeDialog } from "./ui/canvas-size-dialog";
@@ -57,12 +60,15 @@ export interface AppElements {
   readonly statusBar: HTMLElement;
   readonly canvasSizeDialog: HTMLDialogElement;
   readonly settingsDialog: HTMLDialogElement;
+  readonly exportDialog: HTMLDialogElement;
 }
 
 /** Tolerance used when the field is empty or not a number (Photoshop's default). */
 const DEFAULT_FILL_TOLERANCE = 32;
 
 const PNG_FILE_TYPE = { label: "PNG image", extension: "png", mimeType: "image/png" } as const;
+const JPEG_FILE_TYPE = { label: "JPG image", extension: "jpg", mimeType: "image/jpeg" } as const;
+const SVG_FILE_TYPE = { label: "SVG image", extension: "svg", mimeType: "image/svg+xml" } as const;
 
 export class PhotoshopLiteApp {
   private readonly store = new DocumentStore(createEmptyDocument());
@@ -74,6 +80,7 @@ export class PhotoshopLiteApp {
   private readonly assetPanel: AssetPanel;
   private readonly toolState = new ToolState();
   private readonly canvasSizeDialog: CanvasSizeDialog;
+  private readonly exportDialog: ExportDialog;
   private readonly settings = new AppSettings();
   private readonly openSettingsDialog: () => void;
   private readonly optionsBar: HTMLElement;
@@ -115,6 +122,7 @@ export class PhotoshopLiteApp {
     this.attachToolbarHandlers(elements.toolBar);
     this.attachToolbarHandlers(elements.optionsBar);
     this.canvasSizeDialog = new CanvasSizeDialog(elements.canvasSizeDialog);
+    this.exportDialog = new ExportDialog(elements.exportDialog);
     this.openSettingsDialog = bindSettingsDialog(elements.settingsDialog, this.settings);
     this.optionsBar = elements.optionsBar;
     this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
@@ -427,8 +435,11 @@ export class PhotoshopLiteApp {
     }
   }
 
-  /** Renders the composite at full resolution and saves it as PNG with transparency. */
-  async exportPng(): Promise<void> {
+  /**
+   * Asks for a format (PNG, JPG or SVG) and saves the document in it.
+   * Only one export runs at a time.
+   */
+  async exportDocument(): Promise<void> {
     const document = this.store.getDocument();
     if (document.layers.length === 0) {
       this.statusBar.showMessage("Nothing to export yet. Import an image first.", "warning");
@@ -437,11 +448,16 @@ export class PhotoshopLiteApp {
     if (this.isExporting) {
       return;
     }
+    const choice = await this.exportDialog.open();
+    if (!choice) {
+      return;
+    }
     this.isExporting = true;
-    this.statusBar.showMessage("Exporting PNG…");
+    this.statusBar.showMessage(`Exporting ${choice.format.toUpperCase()}…`);
     try {
-      const pngBytes = await this.renderCompositeAsPng(document);
-      const savedPath = await this.fileAccess.saveFile("composite.png", PNG_FILE_TYPE, pngBytes);
+      // Export what the document looked like when the user chose to export.
+      const exportFile = await this.buildExportFile(document, choice);
+      const savedPath = await this.fileAccess.saveFile(exportFile.suggestedName, exportFile.fileType, exportFile.fileBytes);
       this.statusBar.showMessage(savedPath ? `Exported ${savedPath}` : "Export cancelled.");
     } catch (error) {
       this.statusBar.showMessage(`Export failed: ${describeError(error)}`, "error");
@@ -451,12 +467,93 @@ export class PhotoshopLiteApp {
   }
 
   /**
-   * @param document - Document to render.
-   * @returns Encoded PNG bytes of the full composite.
+   * Encodes the document in the chosen format.
+   * @param document - Document to export.
+   * @param choice - Format and its options.
+   * @returns File bytes, file type and a suggested file name.
    */
-  private async renderCompositeAsPng(document: ImageDocument): Promise<Uint8Array> {
+  private async buildExportFile(
+    document: ImageDocument,
+    choice: ExportChoice,
+  ): Promise<{ fileBytes: Uint8Array; fileType: SaveFileType; suggestedName: string }> {
+    if (choice.format === "svg") {
+      const svgText = await this.buildSvgExport(document);
+      return { fileBytes: new TextEncoder().encode(svgText), fileType: SVG_FILE_TYPE, suggestedName: "composite.svg" };
+    }
     const straightPixels = this.renderer.renderDocumentToStraightRgba(document);
-    return encodePngRgba8(document.widthPx, document.heightPx, straightPixels);
+    if (choice.format === "jpg") {
+      const opaquePixels = flattenOntoBackground(straightPixels, choice.background);
+      const jpegBytes = await encodeJpeg(document.widthPx, document.heightPx, opaquePixels, choice.quality);
+      return { fileBytes: jpegBytes, fileType: JPEG_FILE_TYPE, suggestedName: "composite.jpg" };
+    }
+    const pngBytes = await encodePngRgba8(document.widthPx, document.heightPx, straightPixels);
+    return { fileBytes: pngBytes, fileType: PNG_FILE_TYPE, suggestedName: "composite.png" };
+  }
+
+  /**
+   * Builds an SVG with one embedded PNG per visible layer, bottom to top.
+   * Moved/resized/rotated/skewed layers keep their own pixels plus a matrix;
+   * perspective-distorted layers are rendered to pixels (within the canvas)
+   * because SVG has no perspective transform.
+   * @param document - Document to export.
+   * @returns SVG text.
+   */
+  private async buildSvgExport(document: ImageDocument): Promise<string> {
+    const svgLayers: SvgLayerEntry[] = [];
+    for (const layer of document.layers) {
+      if (!layer.visible) {
+        continue;
+      }
+      const svgLayer = await this.buildSvgLayer(document, layer);
+      if (svgLayer) {
+        svgLayers.push(svgLayer);
+      }
+    }
+    return buildSvgDocument(document.widthPx, document.heightPx, svgLayers);
+  }
+
+  /**
+   * Prepares one layer for SVG export.
+   * @param document - Document the layer belongs to (for the canvas size).
+   * @param layer - Visible layer.
+   * @returns The entry, or null when the layer has nothing on the canvas to export.
+   */
+  private async buildSvgLayer(document: ImageDocument, layer: ImageLayer): Promise<SvgLayerEntry | null> {
+    const cropRegion = computeFillRegion(layer);
+    const affineTransform = computeAffineImageTransform(layer.cornerQuad, cropRegion.width, cropRegion.height);
+    if (affineTransform) {
+      const layerImage = this.renderer.readPixelSource(layer.pixelSourceId);
+      if (!layerImage || cropRegion.width === 0 || cropRegion.height === 0) {
+        return null;
+      }
+      const croppedPixels = copyPixelRegion(layerImage.pixels, layerImage.width, cropRegion);
+      return {
+        name: layer.name,
+        opacity: layer.opacity,
+        pngBytes: await encodePngRgba8(cropRegion.width, cropRegion.height, croppedPixels),
+        pixelWidth: cropRegion.width,
+        pixelHeight: cropRegion.height,
+        transform: affineTransform,
+      };
+    }
+    // Perspective: render just this layer, at full opacity, inside its bounds on the canvas.
+    const bakeRegion = intersectWithCanvas(roundRectOutward(getQuadBounds(layer.cornerQuad)), document);
+    if (!bakeRegion) {
+      return null;
+    }
+    const singleLayerDocument = cropCanvasToRect(
+      { ...document, layers: [{ ...layer, opacity: 1 }], activeLayerId: layer.id },
+      bakeRegion,
+    );
+    const bakedPixels = this.renderer.renderDocumentToStraightRgba(singleLayerDocument);
+    return {
+      name: layer.name,
+      opacity: layer.opacity,
+      pngBytes: await encodePngRgba8(bakeRegion.width, bakeRegion.height, bakedPixels),
+      pixelWidth: bakeRegion.width,
+      pixelHeight: bakeRegion.height,
+      transform: { a: 1, b: 0, c: 0, d: 1, e: bakeRegion.x, f: bakeRegion.y },
+    };
   }
 
   /** Connects buttons in a bar (by data-action, data-tool, data-transform-mode) to commands. */
@@ -464,7 +561,7 @@ export class PhotoshopLiteApp {
     const actions: Record<string, () => void> = {
       "new-document": () => void this.startNewDocument(),
       "import-images": () => void this.importViaDialog(),
-      "export-png": () => void this.exportPng(),
+      export: () => void this.exportDocument(),
       "zoom-to-fit": () => this.viewport.zoomToFit(),
       "zoom-actual": () => this.viewport.zoomToActualSize(),
       undo: () => this.store.undo(),
@@ -501,7 +598,7 @@ export class PhotoshopLiteApp {
       const shortcuts: Record<string, () => void> = {
         "Ctrl+n": () => void this.startNewDocument(),
         "Ctrl+o": () => void this.importViaDialog(),
-        "Ctrl+e": () => void this.exportPng(),
+        "Ctrl+e": () => void this.exportDocument(),
         "Ctrl+0": () => this.viewport.zoomToFit(),
         "Ctrl+1": () => this.viewport.zoomToActualSize(),
         "Ctrl+z": () => (event.shiftKey ? this.store.redo() : this.store.undo()),
@@ -521,6 +618,29 @@ export class PhotoshopLiteApp {
       }
     });
   }
+}
+
+/**
+ * @param rect - Rectangle with fractional edges.
+ * @returns The smallest whole-pixel rectangle containing it.
+ */
+function roundRectOutward(rect: Rect): Rect {
+  const left = Math.floor(rect.x);
+  const top = Math.floor(rect.y);
+  return { x: left, y: top, width: Math.ceil(rect.x + rect.width) - left, height: Math.ceil(rect.y + rect.height) - top };
+}
+
+/**
+ * @param rect - Whole-pixel rectangle in document pixels.
+ * @param document - Document whose canvas bounds to use.
+ * @returns The part of the rectangle on the canvas, or null if none.
+ */
+function intersectWithCanvas(rect: Rect, document: ImageDocument): Rect | null {
+  const left = Math.max(0, rect.x);
+  const top = Math.max(0, rect.y);
+  const right = Math.min(document.widthPx, rect.x + rect.width);
+  const bottom = Math.min(document.heightPx, rect.y + rect.height);
+  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
 }
 
 /**

@@ -11,7 +11,7 @@
     <header class="toolbar" id="toolbar">
       <button type="button" data-action="new-document" title="Start a new empty document">New</button>
       <button type="button" data-action="import-images" title="Import one or more images as new layers">Import…</button>
-      <button type="button" data-action="export-png" title="Export the composite as a PNG with transparency">Export PNG…</button>
+      <button type="button" data-action="export" title="Export as PNG (with transparency), JPG or SVG (Ctrl+E)">Export…</button>
       <button type="button" data-action="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
       <button type="button" data-action="redo" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" disabled>Redo</button>
       <span class="toolbar-spacer"></span>
@@ -82,6 +82,26 @@
       </aside>
     </main>
     <footer class="status-bar" id="status-bar"></footer>
+    <dialog class="app-dialog" id="export-dialog" aria-labelledby="export-title">
+      <form data-role="form">
+        <h2 id="export-title">Export</h2>
+        <label class="dialog-choice"><input type="radio" name="export-format" value="png" checked /> PNG</label>
+        <p class="dialog-note dialog-indent">Flattened image with transparency.</p>
+        <label class="dialog-choice"><input type="radio" name="export-format" value="jpg" /> JPG</label>
+        <fieldset class="pixel-fields dialog-indent" data-role="jpeg-fields">
+          <div class="pixel-size-row">
+            <label title="JPG has no transparency; see-through areas are filled with this colour">Background <input type="color" value="#ffffff" data-role="jpeg-background" /></label>
+            <label title="1–100; higher is better quality and a larger file">Quality <input type="number" min="1" max="100" step="1" value="90" data-role="jpeg-quality" /></label>
+          </div>
+        </fieldset>
+        <label class="dialog-choice"><input type="radio" name="export-format" value="svg" /> SVG</label>
+        <p class="dialog-note dialog-indent">Each visible layer as a separate image layer (opens as layers in Inkscape / Illustrator). Perspective-distorted layers are flattened to pixels.</p>
+        <div class="dialog-buttons">
+          <button type="button" data-role="cancel">Cancel</button>
+          <button type="submit" data-role="export">Export</button>
+        </div>
+      </form>
+    </dialog>
     <dialog class="app-dialog" id="settings-dialog" aria-labelledby="settings-title">
       <form method="dialog">
         <h2 id="settings-title">Settings</h2>

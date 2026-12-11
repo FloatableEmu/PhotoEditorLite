@@ -55,6 +55,7 @@ function startApp(): void {
       statusBar: requireElement<HTMLElement>("status-bar"),
       canvasSizeDialog: requireElement<HTMLDialogElement>("canvas-size-dialog"),
       settingsDialog: requireElement<HTMLDialogElement>("settings-dialog"),
+      exportDialog: requireElement<HTMLDialogElement>("export-dialog"),
     });
   } catch (error) {
     const dropHint = requireElement<HTMLElement>("drop-hint");

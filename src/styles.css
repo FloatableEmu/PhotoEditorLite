@@ -65,7 +65,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .asset-thumbnail span { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #aaa; }
 .asset-thumbnail canvas.thumbnail-failed { background: repeating-linear-gradient(45deg, #522, #522 4px, #333 4px, #333 8px); }
 .overlay .crop-extent-outline { fill: none; stroke: #bbb; stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
-.app-dialog { background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; min-width: 340px; }
+.app-dialog { background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; min-width: 340px; max-width: 440px; }
 .app-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
 .app-dialog h2 { font-size: 14px; margin: 0 0 8px; }
 .dialog-note { color: #999; font-size: 12px; margin: 2px 0 8px; }
