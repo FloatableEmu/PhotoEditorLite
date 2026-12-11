@@ -1,0 +1,38 @@
+:root {
+  --panel-bg: #2b2b2b;
+  --app-bg: #1e1e1e;
+  --border: #3c3c3c;
+  --text: #ddd;
+  --accent: #3d8bfd;
+  color-scheme: dark;
+  font: 13px system-ui, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--app-bg); color: var(--text); }
+body { display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; }
+button { background: #3a3a3a; color: var(--text); border: 1px solid var(--border); border-radius: 3px; padding: 4px 10px; cursor: pointer; }
+button:hover { background: #474747; }
+button:disabled { opacity: 0.4; cursor: default; }
+.toolbar { display: flex; gap: 6px; padding: 6px; background: var(--panel-bg); border-bottom: 1px solid var(--border); }
+.toolbar-spacer { flex: 1; }
+.workspace { display: grid; grid-template-columns: 1fr 240px; min-height: 0; }
+.viewport { position: relative; overflow: hidden; background: #151515; touch-action: none; }
+/* The canvas fills the viewport; the checkerboard is drawn by the renderer only inside the document bounds. */
+#render-canvas, .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+.overlay { pointer-events: none; }
+.overlay .layer-outline { fill: none; stroke: var(--accent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.drop-hint { position: absolute; inset: 0; display: grid; place-items: center; color: #777; pointer-events: none; font-size: 15px; }
+.drop-hint[hidden] { display: none; }
+.viewport.drag-over { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.layer-panel { display: flex; flex-direction: column; background: var(--panel-bg); border-left: 1px solid var(--border); min-height: 0; }
+.layer-panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; margin: 0; padding: 8px; border-bottom: 1px solid var(--border); }
+.layer-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+.layer-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; }
+.layer-item.active { background: #34486b; }
+.layer-item .visibility-toggle { width: 26px; padding: 2px; }
+.layer-item .layer-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-controls { padding: 8px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.layer-controls label { display: grid; gap: 4px; }
+.layer-buttons { display: flex; gap: 4px; }
+.status-bar { padding: 4px 8px; background: var(--panel-bg); border-top: 1px solid var(--border); font-size: 12px; color: #aaa; display: flex; gap: 16px; }
+.status-bar .warning { color: #f0a030; }

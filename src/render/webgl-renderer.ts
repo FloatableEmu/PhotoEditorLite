@@ -1,0 +1,488 @@
+/**
+ * WebGL2 compositor. Owns all GPU resources: the shader programs, the unit
+ * square geometry and one texture per pixel source.
+ *
+ * Memory policy: decoded images are uploaded once as straight-alpha RGBA8
+ * textures and the CPU copy is released by the caller, so each image costs
+ * width * height * 4 bytes of (GPU) memory once.
+ */
+import { computeUnitSquareToQuadMatrix, createQuadFromRect, type Matrix3 } from "../document/geometry";
+import type { ImageDocument, ImageLayer, PixelSourceId } from "../document/document-model";
+import { CHECKERBOARD_FRAGMENT_SHADER, LAYER_FRAGMENT_SHADER, LAYER_VERTEX_SHADER } from "./shaders";
+import { convertPremultipliedFloatToStraightBytes, unpremultiplyBytesInPlace } from "./pixel-conversion";
+import type { ViewTransform } from "./view-transform";
+
+/** GPU-side record for one decoded image. */
+interface PixelSourceEntry {
+  readonly texture: WebGLTexture;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Affine document -> clip mapping packed as (scaleX, scaleY, offsetX, offsetY). */
+type DocumentToClip = readonly [number, number, number, number];
+
+/** Render target precision used for export. */
+export type ExportPrecision = "float32" | "float16" | "byte";
+
+/** Edge length of the square tiles used for export rendering. */
+const EXPORT_TILE_SIZE = 1024;
+
+/** Background colour outside the document bounds. */
+const WORKSPACE_BACKGROUND = [0.082, 0.082, 0.082, 1] as const;
+
+/** Uniform locations for the layer program. */
+interface LayerProgramUniforms {
+  readonly unitToDocument: WebGLUniformLocation;
+  readonly documentToClip: WebGLUniformLocation;
+  readonly sourceTexture: WebGLUniformLocation;
+  readonly sourceCrop: WebGLUniformLocation;
+  readonly opacity: WebGLUniformLocation;
+}
+
+/** Uniform locations for the checkerboard program. */
+interface CheckerboardProgramUniforms {
+  readonly unitToDocument: WebGLUniformLocation;
+  readonly documentToClip: WebGLUniformLocation;
+  readonly squareSizePx: WebGLUniformLocation;
+}
+
+export class WebGLRenderer {
+  private readonly gl: WebGL2RenderingContext;
+  private readonly layerProgram: WebGLProgram;
+  private readonly layerUniforms: LayerProgramUniforms;
+  private readonly checkerboardProgram: WebGLProgram;
+  private readonly checkerboardUniforms: CheckerboardProgramUniforms;
+  private readonly unitSquareVertexArray: WebGLVertexArrayObject;
+  private readonly pixelSources = new Map<PixelSourceId, PixelSourceEntry>();
+  private contextLost = false;
+
+  /** Largest texture edge the GPU accepts; bigger images must be downscaled. */
+  readonly maxTextureSize: number;
+  /** Precision available for export rendering. */
+  readonly exportPrecision: ExportPrecision;
+
+  /**
+   * @param canvas - Canvas to render the viewport into.
+   * @throws If WebGL2 is unavailable or shaders fail to compile.
+   */
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    const gl = canvas.getContext("webgl2", {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+    });
+    if (!gl) {
+      throw new Error("WebGL2 is not available on this system.");
+    }
+    this.gl = gl;
+    this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    this.exportPrecision = detectExportPrecision(gl);
+
+    this.layerProgram = linkProgram(gl, LAYER_VERTEX_SHADER, LAYER_FRAGMENT_SHADER);
+    this.layerUniforms = {
+      unitToDocument: requireUniform(gl, this.layerProgram, "uUnitToDocument"),
+      documentToClip: requireUniform(gl, this.layerProgram, "uDocumentToClip"),
+      sourceTexture: requireUniform(gl, this.layerProgram, "uSourceTexture"),
+      sourceCrop: requireUniform(gl, this.layerProgram, "uSourceCrop"),
+      opacity: requireUniform(gl, this.layerProgram, "uOpacity"),
+    };
+    this.checkerboardProgram = linkProgram(gl, LAYER_VERTEX_SHADER, CHECKERBOARD_FRAGMENT_SHADER);
+    this.checkerboardUniforms = {
+      unitToDocument: requireUniform(gl, this.checkerboardProgram, "uUnitToDocument"),
+      documentToClip: requireUniform(gl, this.checkerboardProgram, "uDocumentToClip"),
+      squareSizePx: requireUniform(gl, this.checkerboardProgram, "uSquareSizePx"),
+    };
+    this.unitSquareVertexArray = this.createUnitSquareGeometry();
+
+    canvas.addEventListener("webglcontextlost", (event) => {
+      // Textures are gone after a context loss. Re-import is required until
+      // CPU-side recovery is implemented (see known limitations).
+      event.preventDefault();
+      this.contextLost = true;
+    });
+  }
+
+  /** @returns True after the GPU context was lost (driver reset, etc.). */
+  isContextLost(): boolean {
+    return this.contextLost;
+  }
+
+  /**
+   * Uploads a decoded image as a straight-alpha RGBA8 texture.
+   * The caller should close() the bitmap afterwards to free its CPU memory.
+   * @param sourceId - Id the document will reference.
+   * @param image - Decoded image (decoded with premultiplyAlpha: "none").
+   */
+  uploadImageBitmap(sourceId: PixelSourceId, image: ImageBitmap): void {
+    const texture = this.allocateSourceTexture(image.width, image.height);
+    this.gl.texSubImage2D(this.gl.TEXTURE_2D, 0, 0, 0, this.gl.RGBA, this.gl.UNSIGNED_BYTE, image);
+    this.pixelSources.set(sourceId, { texture, width: image.width, height: image.height });
+  }
+
+  /**
+   * Uploads raw straight-alpha RGBA bytes as a texture.
+   * @param sourceId - Id the document will reference.
+   * @param width - Width in pixels.
+   * @param height - Height in pixels.
+   * @param rgbaBytes - width * height * 4 bytes, rows top to bottom.
+   */
+  uploadRgbaBytes(sourceId: PixelSourceId, width: number, height: number, rgbaBytes: Uint8Array): void {
+    const texture = this.allocateSourceTexture(width, height);
+    this.gl.texSubImage2D(this.gl.TEXTURE_2D, 0, 0, 0, width, height, this.gl.RGBA, this.gl.UNSIGNED_BYTE, rgbaBytes);
+    this.pixelSources.set(sourceId, { texture, width, height });
+  }
+
+  /**
+   * Frees textures that no longer appear in the given set.
+   * @param referencedSourceIds - Sources still in use.
+   */
+  releaseUnreferencedSources(referencedSourceIds: ReadonlySet<PixelSourceId>): void {
+    for (const [sourceId, entry] of this.pixelSources) {
+      if (!referencedSourceIds.has(sourceId)) {
+        this.gl.deleteTexture(entry.texture);
+        this.pixelSources.delete(sourceId);
+      }
+    }
+  }
+
+  /** @returns Bytes held by layer textures (estimate of GPU memory in use). */
+  getPixelMemoryBytes(): number {
+    let totalBytes = 0;
+    for (const entry of this.pixelSources.values()) {
+      totalBytes += entry.width * entry.height * 4;
+    }
+    return totalBytes;
+  }
+
+  /**
+   * Draws the viewport: workspace background, checkerboard under the
+   * document bounds, then every visible layer bottom to top.
+   * @param document - Document to draw.
+   * @param view - View transform in CSS pixels.
+   * @param devicePixelRatio - CSS to device pixel ratio.
+   */
+  renderViewport(document: ImageDocument, view: ViewTransform, devicePixelRatio: number): void {
+    if (this.contextLost) {
+      return;
+    }
+    const gl = this.gl;
+    const deviceWidth = this.canvas.width;
+    const deviceHeight = this.canvas.height;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, deviceWidth, deviceHeight);
+    gl.clearColor(...WORKSPACE_BACKGROUND);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    const zoomDevice = view.zoom * devicePixelRatio;
+    const documentToClip: DocumentToClip = [
+      (2 * zoomDevice) / deviceWidth,
+      (-2 * zoomDevice) / deviceHeight,
+      (2 * view.offsetX * devicePixelRatio) / deviceWidth - 1,
+      1 - (2 * view.offsetY * devicePixelRatio) / deviceHeight,
+    ];
+    this.drawCheckerboard(document, documentToClip, 8 * devicePixelRatio);
+    this.drawLayers(document, documentToClip);
+  }
+
+  /**
+   * Renders the full document at 1:1 resolution with a transparent
+   * background and returns straight-alpha RGBA bytes (rows top to bottom).
+   * Rendering is tiled so GPU memory stays bounded for large documents.
+   * @param document - Document to render.
+   * @returns width * height * 4 bytes.
+   */
+  renderDocumentToStraightRgba(document: ImageDocument): Uint8Array {
+    if (this.contextLost) {
+      throw new Error("The graphics context was lost. Please restart the app and re-import your images.");
+    }
+    const gl = this.gl;
+    const { widthPx, heightPx } = document;
+    const outputPixels = new Uint8Array(widthPx * heightPx * 4);
+    const tileTarget = this.createExportTileTarget();
+    const isFloatTarget = this.exportPrecision !== "byte";
+    const tileFloatBuffer = isFloatTarget ? new Float32Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4) : null;
+    const tileByteBuffer = isFloatTarget ? null : new Uint8Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4);
+
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tileTarget.framebuffer);
+      for (let tileY = 0; tileY < heightPx; tileY += EXPORT_TILE_SIZE) {
+        for (let tileX = 0; tileX < widthPx; tileX += EXPORT_TILE_SIZE) {
+          const tileWidth = Math.min(EXPORT_TILE_SIZE, widthPx - tileX);
+          const tileHeight = Math.min(EXPORT_TILE_SIZE, heightPx - tileY);
+          gl.viewport(0, 0, tileWidth, tileHeight);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          // No Y flip: GL row 0 (bottom) maps to document row tileY, so
+          // readPixels returns rows already in top-to-bottom document order.
+          const documentToClip: DocumentToClip = [
+            2 / tileWidth,
+            2 / tileHeight,
+            -1 - (2 * tileX) / tileWidth,
+            -1 - (2 * tileY) / tileHeight,
+          ];
+          this.drawLayers(document, documentToClip);
+          this.copyTileIntoOutput(
+            { tileX, tileY, tileWidth, tileHeight, documentWidth: widthPx },
+            outputPixels,
+            tileFloatBuffer,
+            tileByteBuffer,
+          );
+        }
+      }
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(tileTarget.framebuffer);
+      gl.deleteTexture(tileTarget.texture);
+    }
+    return outputPixels;
+  }
+
+  /**
+   * Reads the current tile back and writes its rows into the output image.
+   */
+  private copyTileIntoOutput(
+    tile: { tileX: number; tileY: number; tileWidth: number; tileHeight: number; documentWidth: number },
+    outputPixels: Uint8Array,
+    tileFloatBuffer: Float32Array | null,
+    tileByteBuffer: Uint8Array | null,
+  ): void {
+    const gl = this.gl;
+    const { tileX, tileY, tileWidth, tileHeight, documentWidth } = tile;
+    if (tileFloatBuffer) {
+      gl.readPixels(0, 0, tileWidth, tileHeight, gl.RGBA, gl.FLOAT, tileFloatBuffer);
+      for (let rowIndex = 0; rowIndex < tileHeight; rowIndex += 1) {
+        const rowFloats = tileFloatBuffer.subarray(rowIndex * tileWidth * 4, (rowIndex + 1) * tileWidth * 4);
+        const destinationOffset = ((tileY + rowIndex) * documentWidth + tileX) * 4;
+        convertPremultipliedFloatToStraightBytes(rowFloats, outputPixels, destinationOffset, tileWidth);
+      }
+      return;
+    }
+    const byteBuffer = tileByteBuffer!.subarray(0, tileWidth * tileHeight * 4);
+    gl.readPixels(0, 0, tileWidth, tileHeight, gl.RGBA, gl.UNSIGNED_BYTE, byteBuffer);
+    unpremultiplyBytesInPlace(byteBuffer);
+    for (let rowIndex = 0; rowIndex < tileHeight; rowIndex += 1) {
+      const destinationOffset = ((tileY + rowIndex) * documentWidth + tileX) * 4;
+      outputPixels.set(byteBuffer.subarray(rowIndex * tileWidth * 4, (rowIndex + 1) * tileWidth * 4), destinationOffset);
+    }
+  }
+
+  /**
+   * Draws every visible layer, bottom to top, with premultiplied blending.
+   * @param document - Document to draw.
+   * @param documentToClip - Affine document -> clip mapping.
+   */
+  private drawLayers(document: ImageDocument, documentToClip: DocumentToClip): void {
+    const gl = this.gl;
+    gl.useProgram(this.layerProgram);
+    gl.bindVertexArray(this.unitSquareVertexArray);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform4fv(this.layerUniforms.documentToClip, documentToClip);
+    gl.uniform1i(this.layerUniforms.sourceTexture, 0);
+    gl.activeTexture(gl.TEXTURE0);
+
+    for (const layer of document.layers) {
+      this.drawSingleLayer(layer);
+    }
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * Draws one layer if it is visible and its geometry is valid.
+   * @param layer - Layer to draw.
+   */
+  private drawSingleLayer(layer: ImageLayer): void {
+    const gl = this.gl;
+    const sourceEntry = this.pixelSources.get(layer.pixelSourceId);
+    const unitToDocument = computeUnitSquareToQuadMatrix(layer.cornerQuad);
+    if (!layer.visible || layer.opacity <= 0 || !sourceEntry || !unitToDocument) {
+      return;
+    }
+    const crop = layer.sourceCrop;
+    gl.bindTexture(gl.TEXTURE_2D, sourceEntry.texture);
+    gl.uniformMatrix3fv(this.layerUniforms.unitToDocument, true, toFloat32Matrix(unitToDocument));
+    gl.uniform4f(this.layerUniforms.sourceCrop, crop.x, crop.y, crop.width, crop.height);
+    gl.uniform1f(this.layerUniforms.opacity, layer.opacity);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  /**
+   * Draws the transparency checkerboard over the document bounds.
+   */
+  private drawCheckerboard(document: ImageDocument, documentToClip: DocumentToClip, squareSizePx: number): void {
+    const gl = this.gl;
+    const documentQuad = createQuadFromRect({ x: 0, y: 0, width: document.widthPx, height: document.heightPx });
+    const unitToDocument = computeUnitSquareToQuadMatrix(documentQuad);
+    if (!unitToDocument) {
+      return;
+    }
+    gl.useProgram(this.checkerboardProgram);
+    gl.bindVertexArray(this.unitSquareVertexArray);
+    gl.disable(gl.BLEND);
+    gl.uniformMatrix3fv(this.checkerboardUniforms.unitToDocument, true, toFloat32Matrix(unitToDocument));
+    gl.uniform4fv(this.checkerboardUniforms.documentToClip, documentToClip);
+    gl.uniform1f(this.checkerboardUniforms.squareSizePx, squareSizePx);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+  }
+
+  /**
+   * Allocates an immutable RGBA8 texture configured for texelFetch sampling
+   * and for uploading straight (un-premultiplied) data without colour changes.
+   * @returns The bound texture, ready for texSubImage2D.
+   */
+  private allocateSourceTexture(width: number, height: number): WebGLTexture {
+    const gl = this.gl;
+    if (width > this.maxTextureSize || height > this.maxTextureSize) {
+      throw new Error(`Image ${width}x${height} exceeds the GPU limit of ${this.maxTextureSize}px.`);
+    }
+    const texture = gl.createTexture();
+    if (!texture) {
+      throw new Error("Could not allocate a GPU texture (out of video memory?).");
+    }
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    return texture;
+  }
+
+  /**
+   * Creates the framebuffer used for one export tile.
+   * @returns Framebuffer and its colour texture.
+   */
+  private createExportTileTarget(): { framebuffer: WebGLFramebuffer; texture: WebGLTexture } {
+    const gl = this.gl;
+    const internalFormat =
+      this.exportPrecision === "float32" ? gl.RGBA32F : this.exportPrecision === "float16" ? gl.RGBA16F : gl.RGBA8;
+    const texture = gl.createTexture();
+    const framebuffer = gl.createFramebuffer();
+    if (!texture || !framebuffer) {
+      throw new Error("Could not allocate the export render target.");
+    }
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, EXPORT_TILE_SIZE, EXPORT_TILE_SIZE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(framebuffer);
+      gl.deleteTexture(texture);
+      throw new Error(`Export render target is incomplete (status 0x${status.toString(16)}).`);
+    }
+    return { framebuffer, texture };
+  }
+
+  /**
+   * Uploads the four unit-square corners as a triangle strip.
+   * @returns Vertex array bound to the shared aUnitCorner attribute.
+   */
+  private createUnitSquareGeometry(): WebGLVertexArrayObject {
+    const gl = this.gl;
+    const vertexArray = gl.createVertexArray();
+    const vertexBuffer = gl.createBuffer();
+    if (!vertexArray || !vertexBuffer) {
+      throw new Error("Could not allocate vertex buffers.");
+    }
+    gl.bindVertexArray(vertexArray);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+    // Strip order: top-left, top-right, bottom-left, bottom-right.
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    // Both programs share the vertex shader; bind attribute 0 explicitly for each.
+    for (const program of [this.layerProgram, this.checkerboardProgram]) {
+      const location = gl.getAttribLocation(program, "aUnitCorner");
+      if (location !== 0) {
+        throw new Error("aUnitCorner must be bound to attribute location 0.");
+      }
+    }
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    return vertexArray;
+  }
+}
+
+/**
+ * Picks the most precise export render target the GPU supports.
+ * Float32 blending needs EXT_float_blend; float16 blending only needs
+ * EXT_color_buffer_float. Bytes are the lossy last resort.
+ * @param gl - WebGL2 context.
+ * @returns The chosen precision.
+ */
+function detectExportPrecision(gl: WebGL2RenderingContext): ExportPrecision {
+  const canRenderFloat = gl.getExtension("EXT_color_buffer_float") !== null;
+  if (!canRenderFloat) {
+    return "byte";
+  }
+  return gl.getExtension("EXT_float_blend") !== null ? "float32" : "float16";
+}
+
+/**
+ * Compiles and links a program, binding aUnitCorner to location 0.
+ * @throws With the driver's log when compilation or linking fails.
+ */
+function linkProgram(gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string): WebGLProgram {
+  const program = gl.createProgram();
+  if (!program) {
+    throw new Error("Could not create a shader program.");
+  }
+  const vertexShader = compileShader(gl, gl.VERTEX_SHADER, vertexSource);
+  const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
+  gl.attachShader(program, vertexShader);
+  gl.attachShader(program, fragmentShader);
+  gl.bindAttribLocation(program, 0, "aUnitCorner");
+  gl.linkProgram(program);
+  gl.deleteShader(vertexShader);
+  gl.deleteShader(fragmentShader);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    throw new Error(`Shader link failed: ${gl.getProgramInfoLog(program) ?? "unknown error"}`);
+  }
+  return program;
+}
+
+/**
+ * Compiles one shader stage.
+ * @throws With the driver's log when compilation fails.
+ */
+function compileShader(gl: WebGL2RenderingContext, shaderType: number, source: string): WebGLShader {
+  const shader = gl.createShader(shaderType);
+  if (!shader) {
+    throw new Error("Could not create a shader.");
+  }
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(shader) ?? "unknown error";
+    gl.deleteShader(shader);
+    throw new Error(`Shader compile failed: ${log}`);
+  }
+  return shader;
+}
+
+/**
+ * Looks up a uniform that must exist (unused uniforms are stripped by drivers,
+ * so a missing one indicates a shader/code mismatch).
+ */
+function requireUniform(gl: WebGL2RenderingContext, program: WebGLProgram, uniformName: string): WebGLUniformLocation {
+  const location = gl.getUniformLocation(program, uniformName);
+  if (location === null) {
+    throw new Error(`Uniform ${uniformName} not found in shader program.`);
+  }
+  return location;
+}
+
+/** @returns The matrix as a Float32Array for uniform upload. */
+function toFloat32Matrix(matrix: Matrix3): Float32Array {
+  return new Float32Array(matrix);
+}

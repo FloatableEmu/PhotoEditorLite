@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege permissions for the main window. The fs plugin gets no static path scope: it can only read or write files the user picked in an open/save dialog, which the dialog plugin adds to the scope at runtime.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "dialog:allow-ask",
+    "fs:allow-read-file",
+    "fs:allow-write-file"
+  ]
+}

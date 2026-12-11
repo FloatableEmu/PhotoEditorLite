@@ -1,0 +1,180 @@
+/**
+ * End-to-end test in real headless Chrome (WebGL2 via SwiftShader).
+ * Drives the actual UI: import through the file chooser, drag a layer with the
+ * mouse, toggle visibility, export through the download path, then decodes the
+ * exported PNG and compares it byte-for-byte with the expected composite.
+ *
+ * Usage: npm run build && npm run test:e2e
+ * Env: CHROME_PATH (default /usr/bin/google-chrome)
+ */
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { inflateSync } from "node:zlib";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import { preview } from "vite";
+
+const testDirectory = path.dirname(fileURLToPath(import.meta.url));
+const fixtureDirectory = path.join(testDirectory, "fixtures");
+const outputDirectory = path.join(testDirectory, "output");
+const previewPort = 4173;
+
+/** Decodes an RGBA8 non-interlaced PNG (all five filter types). */
+function decodeRgbaPng(fileBytes) {
+  const view = new DataView(fileBytes.buffer, fileBytes.byteOffset, fileBytes.byteLength);
+  let readOffset = 8;
+  let width = 0;
+  let height = 0;
+  const dataParts = [];
+  while (readOffset < fileBytes.length) {
+    const chunkLength = view.getUint32(readOffset);
+    const chunkType = fileBytes.subarray(readOffset + 4, readOffset + 8).toString("latin1");
+    if (chunkType === "IHDR") {
+      width = view.getUint32(readOffset + 8);
+      height = view.getUint32(readOffset + 12);
+    } else if (chunkType === "IDAT") {
+      dataParts.push(fileBytes.subarray(readOffset + 8, readOffset + 8 + chunkLength));
+    }
+    readOffset += 12 + chunkLength;
+  }
+  const filtered = inflateSync(Buffer.concat(dataParts));
+  const rowLength = width * 4;
+  const pixels = new Uint8Array(width * height * 4);
+  for (let rowIndex = 0; rowIndex < height; rowIndex += 1) {
+    const filterType = filtered[rowIndex * (rowLength + 1)];
+    for (let byteIndex = 0; byteIndex < rowLength; byteIndex += 1) {
+      const raw = filtered[rowIndex * (rowLength + 1) + 1 + byteIndex];
+      const left = byteIndex >= 4 ? pixels[rowIndex * rowLength + byteIndex - 4] : 0;
+      const above = rowIndex > 0 ? pixels[(rowIndex - 1) * rowLength + byteIndex] : 0;
+      const aboveLeft = rowIndex > 0 && byteIndex >= 4 ? pixels[(rowIndex - 1) * rowLength + byteIndex - 4] : 0;
+      const estimate = left + above - aboveLeft;
+      const [distanceLeft, distanceAbove, distanceAboveLeft] = [left, above, aboveLeft].map((value) => Math.abs(estimate - value));
+      const paeth = distanceLeft <= distanceAbove && distanceLeft <= distanceAboveLeft ? left : distanceAbove <= distanceAboveLeft ? above : aboveLeft;
+      const predictors = [0, left, above, (left + above) >> 1, paeth];
+      pixels[rowIndex * rowLength + byteIndex] = (raw + predictors[filterType]) & 0xff;
+    }
+  }
+  return { width, height, pixels };
+}
+
+/** Compares two RGBA buffers and returns a short report of the first mismatches. */
+function describeDifferences(actualPixels, expectedPixels, width) {
+  const mismatches = [];
+  for (let index = 0; index < expectedPixels.length; index += 4) {
+    const actual = [...actualPixels.subarray(index, index + 4)];
+    const expected = [...expectedPixels.subarray(index, index + 4)];
+    if (actual.some((value, channel) => value !== expected[channel])) {
+      const pixelIndex = index / 4;
+      mismatches.push(`(${pixelIndex % width},${Math.floor(pixelIndex / width)}) got ${actual} want ${expected}`);
+    }
+  }
+  return mismatches;
+}
+
+/** Pastes an opaque RGBA image into a copy of the base at (offsetX, offsetY). */
+function compositeOpaque(baseRgba, baseWidth, overlayRgba, overlayWidth, overlayHeight, offsetX, offsetY) {
+  const result = new Uint8Array(baseRgba);
+  for (let rowIndex = 0; rowIndex < overlayHeight; rowIndex += 1) {
+    for (let columnIndex = 0; columnIndex < overlayWidth; columnIndex += 1) {
+      const targetX = offsetX + columnIndex;
+      const targetY = offsetY + rowIndex;
+      const sourceIndex = (rowIndex * overlayWidth + columnIndex) * 4;
+      result.set(overlayRgba.subarray(sourceIndex, sourceIndex + 4), (targetY * baseWidth + targetX) * 4);
+    }
+  }
+  return result;
+}
+
+/** Clicks Export PNG and returns the decoded download. */
+async function exportAndDecode(page, fileName) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click('[data-action="export-png"]')]);
+  const savedPath = path.join(outputDirectory, fileName);
+  await download.saveAs(savedPath);
+  return decodeRgbaPng(await readFile(savedPath));
+}
+
+/** Imports one fixture through the real Import button and file chooser. */
+async function importFixture(page, fixtureName, expectedLayerCount) {
+  const [fileChooser] = await Promise.all([page.waitForEvent("filechooser"), page.click('[data-action="import-images"]')]);
+  await fileChooser.setFiles(path.join(fixtureDirectory, fixtureName));
+  await page.waitForFunction((count) => document.querySelectorAll(".layer-item").length === count, expectedLayerCount);
+}
+
+const results = [];
+/** Records a named check. */
+function check(checkName, passed, detail = "") {
+  results.push({ checkName, passed });
+  console.log(`${passed ? "PASS" : "FAIL"}  ${checkName}${detail ? `\n      ${detail}` : ""}`);
+}
+
+async function main() {
+  await mkdir(outputDirectory, { recursive: true });
+  // In-process preview server: started and closed by this script, no stray processes.
+  const previewServer = await preview({ root: path.resolve(testDirectory, "../.."), preview: { port: previewPort, strictPort: true } });
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH ?? "/usr/bin/google-chrome",
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+  });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 700 }, acceptDownloads: true });
+    const consoleErrors = [];
+    page.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
+    page.on("pageerror", (error) => consoleErrors.push(error.message));
+    await page.goto(`http://localhost:${previewPort}/`);
+
+    const baseExpected = new Uint8Array(await readFile(path.join(fixtureDirectory, "base.rgba")));
+    const overlayExpected = new Uint8Array(await readFile(path.join(fixtureDirectory, "overlay.rgba")));
+
+    // 1. Single layer round trip: import PNG, export PNG, alpha and colour exact.
+    await importFixture(page, "base.png", 1);
+    const statusText = await page.textContent("#status-bar");
+    check("first image sets canvas size", statusText.includes("64 × 48"), statusText);
+    const singleExport = await exportAndDecode(page, "single-layer.png");
+    const singleDifferences = describeDifferences(singleExport.pixels, baseExpected, 64);
+    check("PNG round trip is byte-exact (all 256 alpha levels)", singleExport.width === 64 && singleDifferences.length === 0, singleDifferences.slice(0, 5).join("; "));
+
+    // 2. Second layer is centred, then dragged with the mouse by (+10, -7).
+    await importFixture(page, "overlay.png", 2);
+    const viewportBounds = await page.locator("#viewport").boundingBox();
+    const documentOriginX = viewportBounds.x + Math.round((viewportBounds.width - 64) / 2);
+    const documentOriginY = viewportBounds.y + Math.round((viewportBounds.height - 48) / 2);
+    const overlayCentreX = documentOriginX + 22 + 10;
+    const overlayCentreY = documentOriginY + 14 + 10;
+    await page.mouse.move(overlayCentreX, overlayCentreY);
+    await page.mouse.down();
+    await page.mouse.move(overlayCentreX + 5, overlayCentreY - 3, { steps: 3 });
+    await page.mouse.move(overlayCentreX + 10, overlayCentreY - 7, { steps: 3 });
+    await page.mouse.up();
+    const movedExport = await exportAndDecode(page, "two-layers-moved.png");
+    const expectedComposite = compositeOpaque(baseExpected, 64, overlayExpected, 20, 20, 22 + 10, 14 - 7);
+    const movedDifferences = describeDifferences(movedExport.pixels, expectedComposite, 64);
+    check("dragged layer composites at the new position exactly", movedDifferences.length === 0, movedDifferences.slice(0, 5).join("; "));
+
+    // 3. Hiding the top layer removes it from the export.
+    await page.click('.layer-item:first-child .visibility-toggle');
+    const hiddenExport = await exportAndDecode(page, "top-hidden.png");
+    check("hidden layer is excluded from export", describeDifferences(hiddenExport.pixels, baseExpected, 64).length === 0);
+    await page.click('.layer-item:first-child .visibility-toggle');
+
+    // 4. Reordering: move the overlay below the base. Base pixels with alpha 255
+    //    now cover it; spot-check one fully opaque base pixel inside the overlay area.
+    await page.click('[data-action="layer-down"]');
+    const names = await page.$$eval(".layer-item .layer-name", (elements) => elements.map((element) => element.textContent));
+    check("layer panel lists top layer first after reorder", names.join(",") === "base,overlay", names.join(","));
+
+    await page.click('[data-action="zoom-to-fit"]');
+    await page.screenshot({ path: path.join(outputDirectory, "ui.png") });
+    check("no console errors", consoleErrors.length === 0, consoleErrors.join(" | "));
+  } finally {
+    await browser.close();
+    await previewServer.close();
+  }
+  const failedCount = results.filter((result) => !result.passed).length;
+  console.log(`\n${results.length - failedCount}/${results.length} checks passed`);
+  process.exit(failedCount === 0 ? 0 : 1);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

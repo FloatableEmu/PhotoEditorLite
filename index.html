@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Photoshop Lite</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="toolbar" id="toolbar">
+      <button type="button" data-action="new-document" title="Start a new empty document">New</button>
+      <button type="button" data-action="import-images" title="Import one or more images as new layers">Import…</button>
+      <button type="button" data-action="export-png" title="Export the composite as a PNG with transparency">Export PNG…</button>
+      <span class="toolbar-spacer"></span>
+      <button type="button" data-action="zoom-to-fit" title="Fit the document in the window">Fit</button>
+      <button type="button" data-action="zoom-actual" title="Zoom to 100%">100%</button>
+    </header>
+    <main class="workspace">
+      <section class="viewport" id="viewport" aria-label="Canvas">
+        <canvas id="render-canvas"></canvas>
+        <svg class="overlay" id="overlay" aria-hidden="true"></svg>
+        <div class="drop-hint" id="drop-hint">Drop images here or use Import…</div>
+      </section>
+      <aside class="layer-panel" id="layer-panel" aria-label="Layers">
+        <h2>Layers</h2>
+        <ol class="layer-list" id="layer-list"></ol>
+        <div class="layer-controls">
+          <label>Opacity <input type="range" id="layer-opacity" min="0" max="100" value="100" /></label>
+          <div class="layer-buttons">
+            <button type="button" data-action="layer-up" title="Move layer up">▲</button>
+            <button type="button" data-action="layer-down" title="Move layer down">▼</button>
+            <button type="button" data-action="layer-delete" title="Delete layer">✕</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+    <footer class="status-bar" id="status-bar"></footer>
+    <input type="file" id="fallback-file-input" accept="image/png,image/jpeg,image/webp" multiple hidden />
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

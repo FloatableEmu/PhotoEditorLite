@@ -1,0 +1,271 @@
+/**
+ * Application controller. Wires the document store, renderer, viewport,
+ * panels and file access together, and implements the user-level commands
+ * (new, import, export). This is the only module that knows about all the
+ * others; each of them only knows the store and its own DOM.
+ */
+import { DocumentStore } from "./document/document-store";
+import {
+  collectReferencedPixelSources,
+  createEmptyDocument,
+  createImageLayer,
+  type ImageDocument,
+} from "./document/document-model";
+import { addLayerOnTop } from "./document/layer-operations";
+import { decodeImageBytes, getFileStem } from "./io/image-decoder";
+import { encodePngRgba8 } from "./io/png-encoder";
+import { createFileAccess, readBrowserFiles, type FileAccess, type PickedFile } from "./platform/file-access";
+import { confirmDestructiveAction } from "./platform/confirm-dialog";
+import { WebGLRenderer } from "./render/webgl-renderer";
+import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
+import { StatusBar } from "./ui/status-bar";
+import { ViewportController, isTextEntryTarget, type ViewportElements } from "./ui/viewport-controller";
+
+/** All DOM elements the app needs. */
+export interface AppElements {
+  readonly toolbar: HTMLElement;
+  readonly viewport: ViewportElements;
+  readonly layerPanel: LayerPanelElements;
+  readonly statusBar: HTMLElement;
+}
+
+const PNG_FILE_TYPE = { label: "PNG image", extension: "png", mimeType: "image/png" } as const;
+
+export class PhotoshopLiteApp {
+  private readonly store = new DocumentStore(createEmptyDocument());
+  private readonly renderer: WebGLRenderer;
+  private readonly fileAccess: FileAccess = createFileAccess();
+  private readonly viewport: ViewportController;
+  private readonly layerPanel: LayerPanel;
+  private readonly statusBar: StatusBar;
+  private pixelSourceSequence = 0;
+  /** Imports run one at a time so only one decoded image is in memory at once. */
+  private importQueue: Promise<void> = Promise.resolve();
+  private isExporting = false;
+
+  /**
+   * @param elements - DOM elements.
+   * @throws If WebGL2 cannot be initialised.
+   */
+  constructor(elements: AppElements) {
+    this.renderer = new WebGLRenderer(elements.viewport.canvas);
+    this.statusBar = new StatusBar(elements.statusBar);
+    this.layerPanel = new LayerPanel(elements.layerPanel, this.store);
+    this.viewport = new ViewportController(elements.viewport, this.store, this.renderer, (droppedFiles) =>
+      this.enqueueImport(() => readBrowserFiles(droppedFiles)),
+    );
+
+    this.store.subscribe((document) => this.handleDocumentChanged(document));
+    this.viewport.onViewChanged(() => this.refreshStatus());
+    this.attachToolbarHandlers(elements.toolbar);
+    this.attachKeyboardShortcuts();
+
+    this.viewport.zoomToFit();
+    this.handleDocumentChanged(this.store.getDocument());
+    if (this.renderer.exportPrecision === "byte") {
+      this.statusBar.showMessage("This GPU lacks float render targets: semi-transparent export colours may be slightly rounded.", "warning");
+    }
+  }
+
+  /** Reacts to every document change: frees unused pixels, redraws, refreshes panels. */
+  private handleDocumentChanged(document: ImageDocument): void {
+    this.renderer.releaseUnreferencedSources(collectReferencedPixelSources(document));
+    this.layerPanel.render(document);
+    this.viewport.requestRender();
+    this.refreshStatus();
+  }
+
+  /** Updates the status bar summary. */
+  private refreshStatus(): void {
+    this.statusBar.update(this.store.getDocument(), this.viewport.getView(), this.renderer.getPixelMemoryBytes());
+  }
+
+  /** Discards the current document after confirmation. */
+  async startNewDocument(): Promise<void> {
+    const layerCount = this.store.getDocument().layers.length;
+    if (layerCount > 0) {
+      const confirmed = await confirmDestructiveAction(
+        `Discard the current document and its ${layerCount} layer(s)? This cannot be undone.`,
+        "New document",
+      );
+      if (!confirmed) {
+        return;
+      }
+    }
+    this.store.applyChange(() => createEmptyDocument());
+    this.viewport.zoomToFit();
+    this.statusBar.showMessage("New document.");
+  }
+
+  /** Opens the import dialog and adds each chosen image as a layer. */
+  importViaDialog(): Promise<void> {
+    return this.enqueueImport(() => this.fileAccess.pickImagesToImport());
+  }
+
+  /**
+   * Queues an import so concurrent requests (dialog + drop) run in order.
+   * @param obtainFiles - Produces the files to import.
+   */
+  private enqueueImport(obtainFiles: () => Promise<PickedFile[]>): Promise<void> {
+    this.importQueue = this.importQueue
+      .then(async () => this.importFiles(await obtainFiles()))
+      .catch((error: unknown) => this.statusBar.showMessage(`Import failed: ${describeError(error)}`, "error"));
+    return this.importQueue;
+  }
+
+  /**
+   * Imports files as new layers, one at a time. A failing file is reported
+   * and skipped; the rest still import.
+   * @param pickedFiles - Files to import.
+   */
+  private async importFiles(pickedFiles: readonly PickedFile[]): Promise<void> {
+    const failures: string[] = [];
+    const downscaledNames: string[] = [];
+    let importedCount = 0;
+    for (const pickedFile of pickedFiles) {
+      try {
+        const wasDownscaled = await this.importSingleFile(pickedFile);
+        importedCount += 1;
+        if (wasDownscaled) {
+          downscaledNames.push(getFileStem(pickedFile.name));
+        }
+      } catch (error) {
+        failures.push(`${getFileStem(pickedFile.name)}: ${describeError(error)}`);
+      }
+    }
+    this.reportImportResult(importedCount, failures, downscaledNames);
+  }
+
+  /**
+   * Decodes one file, uploads it to the GPU and adds it as the top layer.
+   * The first image in an empty document sets the canvas size.
+   * @returns True when the image had to be downscaled to fit the GPU.
+   */
+  private async importSingleFile(pickedFile: PickedFile): Promise<boolean> {
+    const decoded = await decodeImageBytes(pickedFile.bytes, pickedFile.name, this.renderer.maxTextureSize);
+    const { bitmap } = decoded;
+    // Capture the size now: ImageBitmap.close() resets width/height to 0.
+    const sourceWidth = bitmap.width;
+    const sourceHeight = bitmap.height;
+    const isFirstLayer = this.store.getDocument().layers.length === 0;
+    if (isFirstLayer) {
+      this.store.applyChange(() => createEmptyDocument(sourceWidth, sourceHeight));
+    }
+    this.pixelSourceSequence += 1;
+    const pixelSourceId = `source-${this.pixelSourceSequence}`;
+    try {
+      this.renderer.uploadImageBitmap(pixelSourceId, bitmap);
+    } finally {
+      // The GPU texture is now the only copy; free the CPU-side pixels.
+      bitmap.close();
+    }
+    const document = this.store.getDocument();
+    const layer = createImageLayer({
+      name: getFileStem(pickedFile.name),
+      pixelSourceId,
+      sourceWidth,
+      sourceHeight,
+      // Centre on the canvas, snapped to whole pixels so it stays crisp.
+      positionX: Math.round((document.widthPx - sourceWidth) / 2),
+      positionY: Math.round((document.heightPx - sourceHeight) / 2),
+    });
+    this.store.applyChange((currentDocument) => addLayerOnTop(currentDocument, layer));
+    if (isFirstLayer) {
+      this.viewport.zoomToFit();
+    }
+    return decoded.wasDownscaled;
+  }
+
+  /** Summarises an import batch in the status bar. */
+  private reportImportResult(importedCount: number, failures: readonly string[], downscaledNames: readonly string[]): void {
+    if (failures.length > 0) {
+      this.statusBar.showMessage(`Imported ${importedCount}; failed: ${failures.join("; ")}`, "error");
+    } else if (downscaledNames.length > 0) {
+      this.statusBar.showMessage(
+        `Imported ${importedCount}. Downscaled to the GPU limit (${this.renderer.maxTextureSize}px): ${downscaledNames.join(", ")}`,
+        "warning",
+      );
+    } else if (importedCount > 0) {
+      this.statusBar.showMessage(`Imported ${importedCount} image(s).`);
+    }
+  }
+
+  /** Renders the composite at full resolution and saves it as PNG with transparency. */
+  async exportPng(): Promise<void> {
+    const document = this.store.getDocument();
+    if (document.layers.length === 0) {
+      this.statusBar.showMessage("Nothing to export yet. Import an image first.", "warning");
+      return;
+    }
+    if (this.isExporting) {
+      return;
+    }
+    this.isExporting = true;
+    this.statusBar.showMessage("Exporting PNG…");
+    try {
+      const pngBytes = await this.renderCompositeAsPng(document);
+      const savedPath = await this.fileAccess.saveFile("composite.png", PNG_FILE_TYPE, pngBytes);
+      this.statusBar.showMessage(savedPath ? `Exported ${savedPath}` : "Export cancelled.");
+    } catch (error) {
+      this.statusBar.showMessage(`Export failed: ${describeError(error)}`, "error");
+    } finally {
+      this.isExporting = false;
+    }
+  }
+
+  /**
+   * @param document - Document to render.
+   * @returns Encoded PNG bytes of the full composite.
+   */
+  private async renderCompositeAsPng(document: ImageDocument): Promise<Uint8Array> {
+    const straightPixels = this.renderer.renderDocumentToStraightRgba(document);
+    return encodePngRgba8(document.widthPx, document.heightPx, straightPixels);
+  }
+
+  /** Connects toolbar buttons (by data-action) to commands. */
+  private attachToolbarHandlers(toolbar: HTMLElement): void {
+    const actions: Record<string, () => void> = {
+      "new-document": () => void this.startNewDocument(),
+      "import-images": () => void this.importViaDialog(),
+      "export-png": () => void this.exportPng(),
+      "zoom-to-fit": () => this.viewport.zoomToFit(),
+      "zoom-actual": () => this.viewport.zoomToActualSize(),
+    };
+    toolbar.addEventListener("click", (event) => {
+      const actionName = (event.target as HTMLElement).closest<HTMLElement>("[data-action]")?.dataset.action;
+      const action = actionName ? actions[actionName] : undefined;
+      action?.();
+    });
+  }
+
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Delete. */
+  private attachKeyboardShortcuts(): void {
+    window.addEventListener("keydown", (event) => {
+      if (isTextEntryTarget(event.target)) {
+        return;
+      }
+      const shortcutKey = `${event.ctrlKey || event.metaKey ? "Ctrl+" : ""}${event.key.toLowerCase()}`;
+      const shortcuts: Record<string, () => void> = {
+        "Ctrl+n": () => void this.startNewDocument(),
+        "Ctrl+o": () => void this.importViaDialog(),
+        "Ctrl+e": () => void this.exportPng(),
+        "Ctrl+0": () => this.viewport.zoomToFit(),
+        "Ctrl+1": () => this.viewport.zoomToActualSize(),
+        delete: () => this.layerPanel.deleteActiveLayer(),
+      };
+      const shortcut = shortcuts[shortcutKey];
+      if (shortcut) {
+        event.preventDefault();
+        shortcut();
+      }
+    });
+  }
+}
+
+/**
+ * @param error - Anything thrown.
+ * @returns A readable message.
+ */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

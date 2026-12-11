@@ -1,0 +1,27 @@
+[package]
+name = "photoshop-lite"
+version = "0.1.0"
+description = "Lightweight desktop image compositor"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+# The _lib suffix avoids a Windows name clash between the lib and bin targets.
+name = "photoshop_lite_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-fs = "2.8"
+
+[profile.release]
+# Smaller binary: the app has no hot Rust paths, image work happens on the GPU.
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
