@@ -34,7 +34,8 @@
         <svg class="overlay" id="overlay" aria-hidden="true"></svg>
         <div class="drop-hint" id="drop-hint">Drop images here or use Import…</div>
       </section>
-      <aside class="layer-panel" id="layer-panel" aria-label="Layers">
+      <aside class="side-panels">
+      <section class="layer-panel" id="layer-panel" aria-label="Layers">
         <h2>Layers</h2>
         <ol class="layer-list" id="layer-list"></ol>
         <div class="layer-controls">
@@ -45,6 +46,18 @@
             <button type="button" data-action="layer-delete" title="Delete layer">✕</button>
           </div>
         </div>
+      </section>
+      <section class="asset-panel" aria-label="Assets">
+        <h2>Assets</h2>
+        <div class="asset-header">
+          <button type="button" id="asset-choose-folder" title="Choose a folder of PNG / SVG assets">Choose folder…</button>
+          <span class="asset-folder-label" id="asset-folder-label">No folder chosen</span>
+          <label class="asset-vector-size" title="SVG assets are rendered to pixels at this size (longest side)">
+            SVG size <input type="number" id="asset-vector-size" step="64" /> px
+          </label>
+        </div>
+        <div class="asset-groups" id="asset-groups"></div>
+      </section>
       </aside>
     </main>
     <footer class="status-bar" id="status-bar"></footer>

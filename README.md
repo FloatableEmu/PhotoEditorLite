@@ -15,6 +15,8 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Planned. The model already has `sourceCrop` |
 | Paint bucket fill | Planned |
+| Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
+| SVG import (rasterized at a chosen size) | Done |
 | JPG export (default background #FFFFFF) and SVG export | Planned |
 
 ## Run it on Windows
@@ -53,6 +55,15 @@ npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
 | `Port 1420 is already in use` | Another dev server is still running. Close it, or end the leftover `node` process. |
 
 `npm run dev` runs the same UI in a normal browser. When it runs there, file import uses a file picker and export downloads the file.
+
+## Assets panel
+
+1. Click **Choose folder…** in the Assets panel and pick a folder such as `assets`. The app remembers that folder for next time.
+2. Thumbnails appear, grouped by subfolder. They load as you scroll and are decoded small, so a large library uses only a few MB of memory.
+3. **Click** a thumbnail to add it at the centre of the canvas, or **drag** it onto the canvas to drop it exactly where you want it.
+4. The panel shows PNG, JPG, WebP and SVG files and skips everything else.
+
+The app imports SVG, but not `.ai` or `.eps`. Convert those files once, for example with `inkscape file.ai --export-type=svg --export-plain-svg`. An SVG is rendered to pixels at the **SVG size** you set (the length of its longest side). SVGs are drawn in the engine's sandboxed image mode, so a script inside an SVG never runs and the SVG can't fetch anything external.
 
 ## Using the Transform tool
 

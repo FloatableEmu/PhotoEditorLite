@@ -215,6 +215,39 @@ async function main() {
     const names = await page.$$eval(".layer-item .layer-name", (elements) => elements.map((element) => element.textContent));
     check("layer panel lists top layer first after reorder", names.join(",") === "base,overlay", names.join(","));
 
+    // 5. Assets panel: choose a folder, thumbnails render, click adds a layer,
+    //    SVG is rasterized at the chosen size, drag-and-drop places at the drop point.
+    await page.fill("#asset-vector-size", "40");
+    await page.dispatchEvent("#asset-vector-size", "change");
+    const [folderChooser] = await Promise.all([page.waitForEvent("filechooser"), page.click("#asset-choose-folder")]);
+    await folderChooser.setFiles(path.join(fixtureDirectory, "asset-library"));
+    await page.waitForFunction(() => document.querySelectorAll(".asset-thumbnail").length === 2);
+    const groupTitles = await page.$$eval(".asset-group summary", (elements) => elements.map((element) => element.textContent));
+    check("assets panel groups images by subfolder and skips non-images", groupTitles.join("|") === "Pots (1)|Vector (1)", groupTitles.join("|"));
+    await page.waitForTimeout(500);
+    const thumbnailHasPixels = await page.$eval('.asset-thumbnail canvas', (canvas) => {
+      const pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      return pixels.some((value, index) => index % 4 === 3 && value > 0);
+    });
+    check("asset thumbnail is drawn", thumbnailHasPixels);
+
+    await page.click('.asset-thumbnail[title^="shape.svg"]');
+    await page.waitForFunction(() => document.querySelectorAll(".layer-item").length === 3);
+    const svgExport = await exportAndDecode(page, "with-svg.png");
+    const pixelAt = (image, pixelX, pixelY) => [...image.pixels.subarray((pixelY * image.width + pixelX) * 4, (pixelY * image.width + pixelX) * 4 + 4)].join(",");
+    const svgPlacedCorrectly =
+      pixelAt(svgExport, 12, 14) === "255,0,0,255" && pixelAt(svgExport, 51, 33) === "255,0,0,255" && pixelAt(svgExport, 11, 14) !== "255,0,0,255" && pixelAt(svgExport, 52, 33) !== "255,0,0,255";
+    check("SVG asset rasterized at 40px longest side, centred", svgPlacedCorrectly, `${pixelAt(svgExport, 12, 14)} ${pixelAt(svgExport, 11, 14)} ${pixelAt(svgExport, 51, 33)} ${pixelAt(svgExport, 52, 33)}`);
+    check("scripts inside SVG assets never run", (await page.evaluate(() => window.__svgScriptRan)) !== true);
+
+    await page.locator('.asset-thumbnail[title^="overlay.png"]').dragTo(page.locator("#viewport"), {
+      targetPosition: { x: Math.round((viewportBounds.width - 64) / 2) + 10, y: Math.round((viewportBounds.height - 48) / 2) + 10 },
+    });
+    await page.waitForFunction(() => document.querySelectorAll(".layer-item").length === 4);
+    const droppedExport = await exportAndDecode(page, "with-dropped-asset.png");
+    // Dropped at document (10,10): the 20x20 overlay spans 0..19 in both axes.
+    check("dragged asset lands centred on the drop point", pixelAt(droppedExport, 0, 0) === [...overlayExpected.subarray(0, 4)].join(",") && pixelAt(droppedExport, 19, 19) === [...overlayExpected.subarray((19 * 20 + 19) * 4, (19 * 20 + 19) * 4 + 4)].join(","), `${pixelAt(droppedExport, 0, 0)} ${pixelAt(droppedExport, 19, 19)}`);
+
     await page.click('[data-action="zoom-to-fit"]');
     await page.screenshot({ path: path.join(outputDirectory, "ui.png") });
     check("no console errors", consoleErrors.length === 0, consoleErrors.join(" | "));
