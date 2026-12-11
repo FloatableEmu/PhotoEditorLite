@@ -4,3 +4,7 @@ src-tauri/target/
 src-tauri/gen/
 tests/e2e/output/
 *.log
+
+# Local third-party asset packs (not part of the source tree)
+Procreate-Plants-Pots-Stamp-Set/
+Procreate-Plants-Pots-Stamp-Set.zip
