@@ -9,6 +9,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { inflateSync } from "node:zlib";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -85,12 +86,68 @@ function compositeOpaque(baseRgba, baseWidth, overlayRgba, overlayWidth, overlay
   return result;
 }
 
-/** Clicks Export PNG and returns the decoded download. */
-async function exportAndDecode(page, fileName) {
-  const [download] = await Promise.all([page.waitForEvent("download"), page.click('[data-action="export-png"]')]);
+/**
+ * Exports through the Export dialog and returns the saved file's bytes.
+ * @param setupDialog - Optional extra steps inside the dialog (e.g. JPG options).
+ */
+async function exportFile(page, fileName, format, setupDialog = async () => {}) {
+  await page.click('[data-action="export"]');
+  await page.check(`#export-dialog input[name="export-format"][value="${format}"]`);
+  await setupDialog();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.click('#export-dialog [data-role="export"]')]);
   const savedPath = path.join(outputDirectory, fileName);
   await download.saveAs(savedPath);
-  return decodeRgbaPng(await readFile(savedPath));
+  return readFile(savedPath);
+}
+
+/** Exports a PNG and returns it decoded. */
+async function exportAndDecode(page, fileName) {
+  return decodeRgbaPng(await exportFile(page, fileName, "png"));
+}
+
+/** Decodes a JPG with PIL (independent of the browser) into RGB bytes. */
+function decodeJpegWithPil(jpegPath) {
+  const script = "import sys\nfrom PIL import Image\nimage = Image.open(sys.argv[1]).convert('RGB')\nsys.stdout.write(f'{image.width} {image.height}\\n')\nsys.stdout.flush()\nsys.stdout.buffer.write(image.tobytes())";
+  const output = execFileSync("python3", ["-I", "-c", script, jpegPath], { maxBuffer: 64 * 1024 * 1024 });
+  const headerEnd = output.indexOf(10);
+  const [width, height] = output.subarray(0, headerEnd).toString().split(" ").map(Number);
+  return { width, height, rgb: output.subarray(headerEnd + 1) };
+}
+
+/**
+ * Draws an SVG file in the page (the browser's own SVG renderer) and returns
+ * its premultiplied pixels, so it can be compared with the PNG export.
+ */
+async function renderSvgInPage(page, svgText, width, height) {
+  return page.evaluate(
+    async ({ svgText, width, height }) => {
+      const objectUrl = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
+      const image = new Image();
+      image.src = objectUrl;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0, width, height);
+      URL.revokeObjectURL(objectUrl);
+      const straight = context.getImageData(0, 0, width, height).data;
+      // Premultiply so low-alpha rounding in the canvas does not dominate the comparison.
+      return Array.from(straight, (value, index) => (index % 4 === 3 ? value : Math.round((value * straight[index - (index % 4) + 3]) / 255)));
+    },
+    { svgText, width, height },
+  );
+}
+
+/** Largest premultiplied channel difference between an SVG render and a straight-alpha PNG. */
+function largestPremultipliedDifference(svgPremultiplied, pngStraight) {
+  let largest = 0;
+  for (let index = 0; index < pngStraight.length; index += 1) {
+    const alpha = pngStraight[index - (index % 4) + 3];
+    const expected = index % 4 === 3 ? alpha : Math.round((pngStraight[index] * alpha) / 255);
+    largest = Math.max(largest, Math.abs(svgPremultiplied[index] - expected));
+  }
+  return largest;
 }
 
 /** Imports one fixture through the real Import button and file chooser. */
@@ -323,6 +380,32 @@ async function main() {
     await page.click('[data-action="zoom-to-fit"]');
     await page.screenshot({ path: path.join(outputDirectory, "ui.png") });
 
+    // 5b. JPG: flattened onto the default white background, quality 100.
+    const compositeForFormats = await exportAndDecode(page, "before-formats.png");
+    await exportFile(page, "composite.jpg", "jpg", async () => {
+      await page.fill('#export-dialog [data-role="jpeg-quality"]', "100");
+    });
+    const jpegImage = decodeJpegWithPil(path.join(outputDirectory, "composite.jpg"));
+    let jpegErrorTotal = 0;
+    for (let pixelIndex = 0; pixelIndex < 64 * 48; pixelIndex += 1) {
+      const alpha = compositeForFormats.pixels[pixelIndex * 4 + 3] / 255;
+      for (let channel = 0; channel < 3; channel += 1) {
+        const expected = compositeForFormats.pixels[pixelIndex * 4 + channel] * alpha + 255 * (1 - alpha);
+        jpegErrorTotal += Math.abs(jpegImage.rgb[pixelIndex * 3 + channel] - expected);
+      }
+    }
+    const jpegMeanError = jpegErrorTotal / (64 * 48 * 3);
+    check("JPG export is the composite flattened onto white", jpegImage.width === 64 && jpegImage.height === 48 && jpegMeanError < 6, `${jpegImage.width}x${jpegImage.height}, mean error ${jpegMeanError.toFixed(2)}`);
+
+    // 5c. SVG: one image per visible layer; the browser's rendering matches the PNG export.
+    const svgText = (await exportFile(page, "composite.svg", "svg")).toString("utf8");
+    const svgImageCount = (svgText.match(/<image /g) ?? []).length;
+    const visibleLayerCount = await page.locator(".layer-item").count();
+    const svgRender = await renderSvgInPage(page, svgText, 64, 48);
+    const svgDifference = largestPremultipliedDifference(svgRender, compositeForFormats.pixels);
+    check("SVG export has one image layer per visible layer", svgImageCount === visibleLayerCount && svgText.includes('inkscape:groupmode="layer"'), `${svgImageCount} images, ${visibleLayerCount} layers`);
+    check("SVG export renders like the PNG export", svgDifference <= 3, `largest premultiplied difference ${svgDifference}`);
+
     // 6. Paint bucket, in a fresh page with the 16x12 fill fixture:
     //    white, black wall at column 7, near-white (250) pixel at (2,2).
     const fillPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -421,6 +504,19 @@ async function main() {
     );
     const settingSurvivesReload = await fillPage.evaluate(() => JSON.parse(window.localStorage.getItem("photoeditorlite.settings")).fillCreatesNewLayer === true);
     check("fill setting is saved", settingSurvivesReload);
+    // 6d. SVG export of a perspective-distorted layer: baked to pixels, still matches the PNG.
+    await fillPage.click(".layer-item:first-child .visibility-toggle");
+    await fillPage.click(".layer-item:last-child");
+    await fillPage.keyboard.press("t");
+    await fillPage.click('[data-transform-mode="distort"]');
+    await fillPage.mouse.move(fillOriginX + 16, fillOriginY + 12);
+    await fillPage.mouse.down();
+    await fillPage.mouse.move(fillOriginX + 13, fillOriginY + 10, { steps: 3 });
+    await fillPage.mouse.up();
+    const distortedPng = await exportAndDecode(fillPage, "distorted-for-svg.png");
+    const distortedSvgText = (await exportFile(fillPage, "distorted.svg", "svg")).toString("utf8");
+    const distortedSvgDifference = largestPremultipliedDifference(await renderSvgInPage(fillPage, distortedSvgText, 16, 12), distortedPng.pixels);
+    check("SVG bakes a perspective-distorted layer to matching pixels", !distortedSvgText.includes("matrix(") && distortedSvgDifference <= 3, `largest premultiplied difference ${distortedSvgDifference}`);
     await fillPage.close();
 
     check("no console errors", consoleErrors.length === 0, consoleErrors.join(" | "));

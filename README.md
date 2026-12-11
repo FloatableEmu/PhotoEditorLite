@@ -17,7 +17,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
-| JPG export (default background #FFFFFF) and SVG export | Planned |
+| Export dialog: PNG, JPG (background colour, default #FFFFFF, and quality) and SVG (one image layer per layer) | Done (see "Exporting") |
 
 ## Run it on Windows
 
@@ -55,6 +55,18 @@ npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
 | `Port 1420 is already in use` | Another dev server is still running. Close it, or end the leftover `node` process. |
 
 `npm run dev` runs the same UI in a normal browser. When it runs there, file import uses a file picker and export downloads the file.
+
+## Exporting
+
+Click **Export…** or press **Ctrl+E**, pick a format, then choose where to save. The dialog remembers your last choice.
+
+- **PNG**: the flattened composite at canvas size, with exact transparency.
+- **JPG**: JPG has no transparency, so see-through areas are filled with the **Background** colour (white by default). **Quality** runs from 1 to 100 and defaults to 90.
+- **SVG**: each visible layer becomes its own layer (an embedded PNG), so it opens as separate layers in Inkscape or Illustrator. Layer names, opacity and crops are kept.
+  - Moved, resized, rotated or skewed layers keep their original pixels plus an SVG transform, so they stay sharp and editable.
+  - **Perspective-distorted** layers can't be described by an SVG transform, so they're flattened to pixels at canvas resolution. Only the part on the canvas is kept.
+  - Hidden layers are left out.
+  - The layers are still pixel images inside the SVG. Vector assets are rasterized when they're imported, so they don't come back out as vectors.
 
 ## Tool bar
 
