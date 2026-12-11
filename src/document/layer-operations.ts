@@ -4,7 +4,8 @@
  * keep old snapshots safely. Operations on an unknown layer id return the
  * input unchanged rather than throwing.
  */
-import { isPointInsideQuad, translateQuad, type Point } from "./geometry";
+import { createQuadFromRect, isPointInsideQuad, translateQuad, type Point, type Quad } from "./geometry";
+import { computeQuadCentroid } from "./transform-math";
 import type { ImageDocument, ImageLayer, LayerId } from "./document-model";
 
 /**
@@ -147,4 +148,39 @@ export function findTopmostLayerAtPoint(document: ImageDocument, documentPoint: 
     }
   }
   return undefined;
+}
+
+/**
+ * Replaces a layer's placement quad (used by every Transform tool mode).
+ * @param document - Source document.
+ * @param layerId - Layer to place.
+ * @param cornerQuad - New quad in document pixels.
+ * @returns Updated document.
+ */
+export function setLayerQuad(document: ImageDocument, layerId: LayerId, cornerQuad: Quad): ImageDocument {
+  return updateLayer(document, layerId, (layer) => ({ ...layer, cornerQuad }));
+}
+
+/**
+ * Removes all scaling, rotation, skew and distortion from a layer. It becomes
+ * an upright rectangle at its native pixel size, centred where it was and
+ * snapped to whole pixels.
+ * @param document - Source document.
+ * @param layerId - Layer to reset.
+ * @returns Updated document.
+ */
+export function resetLayerTransform(document: ImageDocument, layerId: LayerId): ImageDocument {
+  return updateLayer(document, layerId, (layer) => {
+    const centre = computeQuadCentroid(layer.cornerQuad);
+    const { width, height } = layer.sourceCrop;
+    return {
+      ...layer,
+      cornerQuad: createQuadFromRect({
+        x: Math.round(centre.x - width / 2),
+        y: Math.round(centre.y - height / 2),
+        width,
+        height,
+      }),
+    };
+  });
 }

@@ -10,7 +10,7 @@ import {
   createImageLayer,
   type ImageDocument,
 } from "./document/document-model";
-import { addLayerOnTop } from "./document/layer-operations";
+import { addLayerOnTop, resetLayerTransform } from "./document/layer-operations";
 import { decodeImageBytes, getFileStem } from "./io/image-decoder";
 import { encodePngRgba8 } from "./io/png-encoder";
 import { createFileAccess, readBrowserFiles, type FileAccess, type PickedFile } from "./platform/file-access";
@@ -18,6 +18,7 @@ import { confirmDestructiveAction } from "./platform/confirm-dialog";
 import { WebGLRenderer } from "./render/webgl-renderer";
 import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
 import { StatusBar } from "./ui/status-bar";
+import { ToolState, type ToolKind, type TransformMode } from "./ui/tool-state";
 import { ViewportController, isTextEntryTarget, type ViewportElements } from "./ui/viewport-controller";
 
 /** All DOM elements the app needs. */
@@ -37,6 +38,7 @@ export class PhotoshopLiteApp {
   private readonly viewport: ViewportController;
   private readonly layerPanel: LayerPanel;
   private readonly statusBar: StatusBar;
+  private readonly toolState = new ToolState();
   private pixelSourceSequence = 0;
   private importBatchSequence = 0;
   private readonly undoButton: HTMLButtonElement | null;
@@ -53,7 +55,7 @@ export class PhotoshopLiteApp {
     this.renderer = new WebGLRenderer(elements.viewport.canvas);
     this.statusBar = new StatusBar(elements.statusBar);
     this.layerPanel = new LayerPanel(elements.layerPanel, this.store);
-    this.viewport = new ViewportController(elements.viewport, this.store, this.renderer, (droppedFiles) =>
+    this.viewport = new ViewportController(elements.viewport, this.store, this.renderer, this.toolState, (droppedFiles) =>
       this.enqueueImport(() => readBrowserFiles(droppedFiles)),
     );
 
@@ -62,6 +64,8 @@ export class PhotoshopLiteApp {
     this.undoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]');
     this.redoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="redo"]');
     this.attachToolbarHandlers(elements.toolbar);
+    this.toolState.subscribe(() => this.syncToolButtons(elements.toolbar));
+    this.syncToolButtons(elements.toolbar);
     this.attachKeyboardShortcuts();
 
     this.viewport.zoomToFit();
@@ -79,6 +83,32 @@ export class PhotoshopLiteApp {
     this.layerPanel.render(document);
     this.viewport.requestRender();
     this.refreshStatus();
+  }
+
+  /**
+   * Highlights the active tool and mode, and shows the transform options
+   * only while the Transform tool is active.
+   */
+  private syncToolButtons(toolbar: HTMLElement): void {
+    const activeTool = this.toolState.getTool();
+    const activeMode = this.toolState.getTransformMode();
+    for (const toolButton of toolbar.querySelectorAll<HTMLElement>("[data-tool]")) {
+      toolButton.classList.toggle("selected", toolButton.dataset.tool === activeTool);
+    }
+    for (const modeButton of toolbar.querySelectorAll<HTMLElement>("[data-transform-mode]")) {
+      modeButton.classList.toggle("selected", modeButton.dataset.transformMode === activeMode);
+    }
+    const transformOptions = toolbar.querySelector<HTMLElement>("#transform-options");
+    if (transformOptions) {
+      transformOptions.hidden = activeTool !== "transform";
+    }
+  }
+
+  /** Puts the active layer back to its original size and orientation. */
+  private resetActiveLayerTransform(): void {
+    this.store.applyChange((document) =>
+      document.activeLayerId ? resetLayerTransform(document, document.activeLayerId) : document,
+    );
   }
 
   /** Enables or disables the Undo and Redo buttons to match the history. */
@@ -252,15 +282,27 @@ export class PhotoshopLiteApp {
       "zoom-actual": () => this.viewport.zoomToActualSize(),
       undo: () => this.store.undo(),
       redo: () => this.store.redo(),
+      "reset-transform": () => this.resetActiveLayerTransform(),
     };
     toolbar.addEventListener("click", (event) => {
-      const actionName = (event.target as HTMLElement).closest<HTMLElement>("[data-action]")?.dataset.action;
+      const clickedElement = event.target as HTMLElement;
+      const toolName = clickedElement.closest<HTMLElement>("[data-tool]")?.dataset.tool;
+      const modeName = clickedElement.closest<HTMLElement>("[data-transform-mode]")?.dataset.transformMode;
+      if (toolName) {
+        this.toolState.setTool(toolName as ToolKind);
+        return;
+      }
+      if (modeName) {
+        this.toolState.setTransformMode(modeName as TransformMode);
+        return;
+      }
+      const actionName = clickedElement.closest<HTMLElement>("[data-action]")?.dataset.action;
       const action = actionName ? actions[actionName] : undefined;
       action?.();
     });
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete. */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, V (move), T or Ctrl+T (transform). */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isTextEntryTarget(event.target)) {
@@ -276,6 +318,9 @@ export class PhotoshopLiteApp {
         "Ctrl+z": () => (event.shiftKey ? this.store.redo() : this.store.undo()),
         "Ctrl+y": () => this.store.redo(),
         delete: () => this.layerPanel.deleteActiveLayer(),
+        v: () => this.toolState.setTool("move"),
+        t: () => this.toolState.setTool("transform"),
+        "Ctrl+t": () => this.toolState.setTool("transform"),
       };
       const shortcut = shortcuts[shortcutKey];
       if (shortcut) {

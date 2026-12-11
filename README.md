@@ -12,7 +12,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Layers: import as layer, select, drag, show/hide, opacity, reorder, delete | Done |
 | PNG import and export with exact alpha | Done, verified byte-exact by an e2e test |
 | Undo/redo (50 steps; a drag or slider move is one step) | Done |
-| Transform: resize, rotate, skew, distort | Planned. The renderer already supports projective quads |
+| Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Planned. The model already has `sourceCrop` |
 | Paint bucket fill | Planned |
 | JPG export (default background #FFFFFF) and SVG export | Planned |
@@ -53,6 +53,19 @@ npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
 | `Port 1420 is already in use` | Another dev server is still running. Close it, or end the leftover `node` process. |
 
 `npm run dev` runs the same UI in a normal browser. When it runs there, file import uses a file picker and export downloads the file.
+
+## Using the Transform tool
+
+Press **T**, or click **Transform**, to put handles on the active layer. Every drag is a single undo step, and transforms are non-destructive: **Reset** restores the original size and orientation without any loss.
+
+| Mode | Drag a corner | Drag an edge | Drag outside the box | Drag inside |
+|---|---|---|---|---|
+| **Free** | Resize (Shift keeps proportions, Alt resizes from the centre). Ctrl distorts | Resize one axis. Ctrl skews | Rotate (Shift snaps to 15°) | Move |
+| **Rotate** | Rotate | Rotate | Rotate | Move |
+| **Skew** | Resize | Slide the edge (skew) | Rotate | Move |
+| **Distort** | Move the corner freely (perspective) | Move the edge freely | Rotate | Move |
+
+A distort that would fold the image over itself is refused, so the layer stays where it was until the shape is valid again. Press **V** to go back to the Move tool.
 
 ## Tests
 

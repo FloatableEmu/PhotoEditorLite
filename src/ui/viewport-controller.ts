@@ -4,10 +4,11 @@
  * (one frame per change) instead of a continuous loop, so an idle editor uses
  * no CPU or GPU time.
  */
-import type { Point } from "../document/geometry";
+import type { Point, Quad } from "../document/geometry";
+import { getHandlePosition, listTransformHandles, type TransformHandle } from "../document/transform-math";
 import type { DocumentStore } from "../document/document-store";
 import { findLayerById } from "../document/document-model";
-import { findTopmostLayerAtPoint, setActiveLayer, translateLayer } from "../document/layer-operations";
+import { findTopmostLayerAtPoint, setActiveLayer, setLayerQuad, translateLayer } from "../document/layer-operations";
 import type { WebGLRenderer } from "../render/webgl-renderer";
 import {
   computeCenteredView,
@@ -17,10 +18,20 @@ import {
   zoomAroundPoint,
   type ViewTransform,
 } from "../render/view-transform";
+import type { ToolState } from "./tool-state";
+import {
+  chooseCursorForTarget,
+  classifyTransformPress,
+  computeTransformedQuad,
+  type TransformAction,
+  type TransformModifiers,
+} from "./transform-interaction";
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 /** Zoom multiplier per standard mouse-wheel notch. */
 const WHEEL_ZOOM_STEP = 1.15;
+/** Half the side length of a drawn transform handle, in screen pixels. */
+const HANDLE_DRAW_HALF_SIZE_PX = 4;
 
 /** Elements the controller manages. */
 export interface ViewportElements {
@@ -42,6 +53,17 @@ type PointerGesture =
       readonly startDocument: Point;
       appliedDeltaX: number;
       appliedDeltaY: number;
+    }
+  | {
+      readonly kind: "transform";
+      readonly pointerId: number;
+      readonly layerId: string;
+      /** Merges every step of this drag into one undo step. */
+      readonly coalesceKey: string;
+      readonly action: Exclude<TransformAction, "move">;
+      readonly handle: TransformHandle | null;
+      readonly startQuad: Quad;
+      readonly dragStart: Point;
     };
 
 export class ViewportController {
@@ -49,19 +71,22 @@ export class ViewportController {
   private renderPending = false;
   private activeGesture: PointerGesture | null = null;
   private isSpaceHeld = false;
-  private moveGestureSequence = 0;
+  /** Increments per drag so each drag is exactly one undo step. */
+  private gestureSequence = 0;
   private readonly viewListeners = new Set<() => void>();
 
   /**
    * @param elements - DOM elements of the viewport.
    * @param store - Document store to read and edit.
    * @param renderer - Renderer bound to the canvas.
+   * @param toolState - Active tool, which decides what a press does.
    * @param onFilesDropped - Called with image files dropped onto the viewport.
    */
   constructor(
     private readonly elements: ViewportElements,
     private readonly store: DocumentStore,
     private readonly renderer: WebGLRenderer,
+    private readonly toolState: ToolState,
     private readonly onFilesDropped: (files: File[]) => void,
   ) {
     new ResizeObserver(() => this.handleResize()).observe(elements.container);
@@ -69,6 +94,7 @@ export class ViewportController {
     this.attachWheelHandler();
     this.attachKeyboardPanHandlers();
     this.attachDropHandlers();
+    toolState.subscribe(() => this.requestRender());
     this.handleResize();
   }
 
@@ -133,6 +159,23 @@ export class ViewportController {
     outline.setAttribute("points", screenCorners.map((corner) => `${corner.x + 0.5},${corner.y + 0.5}`).join(" "));
     outline.setAttribute("class", "layer-outline");
     overlay.appendChild(outline);
+    if (this.toolState.getTool() === "transform") {
+      this.drawTransformHandles(activeLayer.cornerQuad);
+    }
+  }
+
+  /** Draws the eight square handles of the transform box. */
+  private drawTransformHandles(quad: Quad): void {
+    for (const handle of listTransformHandles()) {
+      const handleScreen = documentToScreen(this.view, getHandlePosition(quad, handle));
+      const handleSquare = window.document.createElementNS(SVG_NAMESPACE, "rect");
+      handleSquare.setAttribute("x", String(Math.round(handleScreen.x) - HANDLE_DRAW_HALF_SIZE_PX + 0.5));
+      handleSquare.setAttribute("y", String(Math.round(handleScreen.y) - HANDLE_DRAW_HALF_SIZE_PX + 0.5));
+      handleSquare.setAttribute("width", String(HANDLE_DRAW_HALF_SIZE_PX * 2));
+      handleSquare.setAttribute("height", String(HANDLE_DRAW_HALF_SIZE_PX * 2));
+      handleSquare.setAttribute("class", "transform-handle");
+      this.elements.overlay.appendChild(handleSquare);
+    }
   }
 
   /** Matches the canvas backing store to its displayed size in device pixels. */
@@ -183,7 +226,7 @@ export class ViewportController {
     container.addEventListener("pointercancel", finishGesture);
   }
 
-  /** Starts a pan or a layer move. */
+  /** Starts a pan, a transform, or a layer move, depending on the tool and target. */
   private handlePointerDown(event: PointerEvent): void {
     if (this.activeGesture) {
       return;
@@ -200,31 +243,99 @@ export class ViewportController {
       return;
     }
     const documentPoint = screenToDocument(this.view, screenPoint);
-    const hitLayer = findTopmostLayerAtPoint(this.store.getDocument(), documentPoint);
-    this.store.applyChange((document) => setActiveLayer(document, hitLayer ? hitLayer.id : null), { recordHistory: false });
-    if (!hitLayer) {
+    if (this.toolState.getTool() === "transform" && this.tryStartTransformGesture(event, screenPoint, documentPoint)) {
       return;
     }
-    this.moveGestureSequence += 1;
+    const hitLayer = findTopmostLayerAtPoint(this.store.getDocument(), documentPoint);
+    // Selecting is not an undo step of its own.
+    this.store.applyChange((document) => setActiveLayer(document, hitLayer ? hitLayer.id : null), { recordHistory: false });
+    if (hitLayer) {
+      this.startMoveGesture(event.pointerId, hitLayer.id, documentPoint);
+    }
+  }
+
+  /**
+   * With the Transform tool, a press on the active layer's box starts a
+   * transform (handles, rotate zone) or a move (inside), even when another
+   * layer is drawn on top of it.
+   * @returns True when a gesture was started.
+   */
+  private tryStartTransformGesture(event: PointerEvent, screenPoint: Point, documentPoint: Point): boolean {
+    const document = this.store.getDocument();
+    const activeLayer = findLayerById(document, document.activeLayerId);
+    if (!activeLayer || !activeLayer.visible) {
+      return false;
+    }
+    const target = classifyTransformPress(
+      activeLayer.cornerQuad,
+      this.view,
+      screenPoint,
+      documentPoint,
+      this.toolState.getTransformMode(),
+      readModifiers(event),
+    );
+    if (!target) {
+      return false;
+    }
+    if (target.action === "move") {
+      this.startMoveGesture(event.pointerId, activeLayer.id, documentPoint);
+      return true;
+    }
+    this.gestureSequence += 1;
+    this.activeGesture = {
+      kind: "transform",
+      pointerId: event.pointerId,
+      layerId: activeLayer.id,
+      coalesceKey: `transform-${this.gestureSequence}`,
+      action: target.action,
+      handle: target.handle,
+      startQuad: activeLayer.cornerQuad,
+      dragStart: documentPoint,
+    };
+    this.elements.container.setPointerCapture(event.pointerId);
+    return true;
+  }
+
+  /** Begins dragging a layer by whole pixels. */
+  private startMoveGesture(pointerId: number, layerId: string, documentPoint: Point): void {
+    this.gestureSequence += 1;
     this.activeGesture = {
       kind: "move-layer",
-      coalesceKey: `move-${this.moveGestureSequence}`,
-      pointerId: event.pointerId,
-      layerId: hitLayer.id,
+      pointerId,
+      layerId,
+      coalesceKey: `move-${this.gestureSequence}`,
       startDocument: documentPoint,
       appliedDeltaX: 0,
       appliedDeltaY: 0,
     };
-    this.elements.container.setPointerCapture(event.pointerId);
+    this.elements.container.setPointerCapture(pointerId);
   }
 
   /** Continues the active gesture. */
   private handlePointerMove(event: PointerEvent): void {
     const gesture = this.activeGesture;
-    if (!gesture || gesture.pointerId !== event.pointerId) {
+    const screenPoint = this.getScreenPoint(event);
+    if (!gesture) {
+      this.updateHoverCursor(screenPoint);
       return;
     }
-    const screenPoint = this.getScreenPoint(event);
+    if (gesture.pointerId !== event.pointerId) {
+      return;
+    }
+    if (gesture.kind === "transform") {
+      const transformedQuad = computeTransformedQuad(
+        gesture.action,
+        gesture.handle,
+        gesture.startQuad,
+        gesture.dragStart,
+        screenToDocument(this.view, screenPoint),
+        readModifiers(event),
+      );
+      this.store.applyChange((document) => setLayerQuad(document, gesture.layerId, transformedQuad), {
+        coalesceKey: gesture.coalesceKey,
+      });
+      return;
+    }
     if (gesture.kind === "pan") {
       this.setView({
         ...gesture.startView,
@@ -248,6 +359,26 @@ export class ViewportController {
     this.store.applyChange((document) => translateLayer(document, gesture.layerId, stepX, stepY), {
       coalesceKey: gesture.coalesceKey,
     });
+  }
+
+  /** Shows what a press would do under the cursor while the Transform tool is active. */
+  private updateHoverCursor(screenPoint: Point): void {
+    const container = this.elements.container;
+    const document = this.store.getDocument();
+    const activeLayer = findLayerById(document, document.activeLayerId);
+    if (this.toolState.getTool() !== "transform" || !activeLayer || !activeLayer.visible) {
+      container.style.cursor = "default";
+      return;
+    }
+    const target = classifyTransformPress(
+      activeLayer.cornerQuad,
+      this.view,
+      screenPoint,
+      screenToDocument(this.view, screenPoint),
+      this.toolState.getTransformMode(),
+      { shiftKey: false, altKey: false, ctrlKey: false },
+    );
+    container.style.cursor = chooseCursorForTarget(target);
   }
 
   /** Mouse wheel zooms around the cursor. */
@@ -308,4 +439,12 @@ export class ViewportController {
  */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+}
+
+/**
+ * @param event - Pointer event.
+ * @returns The modifier keys relevant to transforms (Cmd counts as Ctrl on macOS).
+ */
+function readModifiers(event: PointerEvent): TransformModifiers {
+  return { shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey || event.metaKey };
 }
