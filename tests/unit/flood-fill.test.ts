@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { createImageLayer } from "../../src/document/document-model";
 import {
+  computeFillCoverage,
   computeFillMask,
   computeFillRegion,
   countMaskedPixels,
-  createImageFromMask,
+  createImageFromCoverage,
   mapDocumentPointToSourcePixel,
-  paintMaskOverImage,
+  paintCoverageOverImage,
   parseHexColor,
   type RgbaImage,
 } from "../../src/document/flood-fill";
@@ -98,23 +99,88 @@ describe("flood fill mask", () => {
 
 describe("applying a fill", () => {
   const red = { red: 255, green: 0, blue: 0, alpha: 255 };
+  const hardCoverage = (mask: number[], width: number) =>
+    computeFillCoverage(new Uint8Array(mask), width, { x: 0, y: 0, width, height: mask.length / width }, 0)!;
 
   it("paints over a copy and leaves the original untouched", () => {
     const image = imageFromRows([".#"]);
     const original = new Uint8Array(image.pixels);
-    const painted = paintMaskOverImage(image, new Uint8Array([1, 0]), red);
+    const painted = paintCoverageOverImage(image, hardCoverage([1, 0], 2), red);
     expect([...painted]).toEqual([255, 0, 0, 255, 0, 0, 0, 255]);
     expect(image.pixels).toEqual(original);
   });
 
   it("builds a new-layer image that is transparent outside the fill", () => {
-    const pixels = createImageFromMask(2, 1, new Uint8Array([0, 1]), red);
+    const pixels = createImageFromCoverage(2, 1, hardCoverage([0, 1], 2), red);
     expect([...pixels]).toEqual([0, 0, 0, 0, 255, 0, 0, 255]);
+  });
+
+  it("returns no coverage for an empty mask", () => {
+    expect(computeFillCoverage(new Uint8Array(4), 2, { x: 0, y: 0, width: 2, height: 2 }, 3)).toBeNull();
   });
 
   it("parses colour picker values", () => {
     expect(parseHexColor("#1a2B3c")).toEqual({ red: 26, green: 43, blue: 60, alpha: 255 });
     expect(parseHexColor("nonsense")).toEqual({ red: 0, green: 0, blue: 0, alpha: 255 });
+  });
+});
+
+describe("feathering", () => {
+  // 20x5 image, left 10 columns filled.
+  const width = 20;
+  const height = 5;
+  const region = { x: 0, y: 0, width, height };
+  const halfMask = new Uint8Array(width * height).map((_, pixelIndex) => (pixelIndex % width < 10 ? 1 : 0));
+
+  it("fades the edge smoothly across both sides of it", () => {
+    const coverage = computeFillCoverage(halfMask, width, region, 4)!;
+    const row = [...coverage.values.subarray(2 * coverage.box.width, 3 * coverage.box.width)];
+    // Coverage falls monotonically from the inside to the outside of the edge.
+    for (let columnIndex = 1; columnIndex < row.length; columnIndex += 1) {
+      expect(row[columnIndex]!).toBeLessThanOrEqual(row[columnIndex - 1]! + 1e-6);
+    }
+    expect(row[0]).toBeCloseTo(1, 5);
+    expect(row[9]!).toBeGreaterThan(0.5);
+    expect(row[10]!).toBeLessThan(0.5);
+    expect(row[10]!).toBeGreaterThan(0);
+    // The fade stops 2 x ceil(radius / 2) = 4 pixels past the edge; nothing beyond is touched.
+    expect(coverage.box.width).toBe(14);
+    expect(row[row.length - 1]!).toBeLessThan(0.1);
+  });
+
+  it("keeps a fill that reaches the layer edge solid at that edge", () => {
+    const coverage = computeFillCoverage(halfMask, width, region, 4)!;
+    // Top and bottom rows touch the image edge: still fully covered at column 0.
+    expect(coverage.values[0]).toBeCloseTo(1, 5);
+    expect(coverage.values[(height - 1) * coverage.box.width]).toBeCloseTo(1, 5);
+  });
+
+  it("never spreads outside the fill region", () => {
+    const cropRegion = { x: 0, y: 0, width: 12, height };
+    const coverage = computeFillCoverage(halfMask, width, cropRegion, 8)!;
+    expect(coverage.box.x + coverage.box.width).toBeLessThanOrEqual(12);
+  });
+
+  it("blends partial coverage over the existing pixel", () => {
+    const image = imageFromRows([".".repeat(width), ".".repeat(width), ".".repeat(width), ".".repeat(width), ".".repeat(width)]);
+    const coverage = computeFillCoverage(halfMask, width, region, 4)!;
+    const painted = paintCoverageOverImage(image, coverage, { red: 0, green: 0, blue: 0, alpha: 255 });
+    const greyAt = (columnIndex: number) => painted[(2 * width + columnIndex) * 4]!;
+    expect(greyAt(0)).toBe(0); // fully filled with black
+    expect(greyAt(10)).toBeGreaterThan(0); // partly black
+    expect(greyAt(10)).toBeLessThan(255);
+    expect(greyAt(19)).toBe(255); // untouched white
+    expect(painted[(2 * width + 10) * 4 + 3]).toBe(255); // opaque stays opaque
+  });
+
+  it("gives a new-layer fill soft alpha at the edge", () => {
+    const coverage = computeFillCoverage(halfMask, width, region, 4)!;
+    const pixels = createImageFromCoverage(width, height, coverage, { red: 9, green: 8, blue: 7, alpha: 255 });
+    const alphaAt = (columnIndex: number) => pixels[(2 * width + columnIndex) * 4 + 3]!;
+    expect(alphaAt(0)).toBe(255);
+    expect(alphaAt(10)).toBeGreaterThan(0);
+    expect(alphaAt(10)).toBeLessThan(255);
+    expect(alphaAt(19)).toBe(0);
   });
 });
 

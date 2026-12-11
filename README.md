@@ -56,9 +56,13 @@ npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
 
 `npm run dev` runs the same UI in a normal browser. When it runs there, file import uses a file picker and export downloads the file.
 
+## Tool bar
+
+The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**). The selected tool's options appear in the bar under the top toolbar.
+
 ## Using the Crop tool
 
-Press **C**, or click **Crop**.
+Press **C**, or click the crop icon in the tool bar on the left.
 
 - **Layer.** Drag the active layer's handles to trim that layer. While the Crop tool is active, the parts of the layer that the crop hides are shown faded, with a dashed outline around the full image, so you can see what you are cutting away. Cropping follows the layer's rotation, skew and perspective, and snaps to whole source pixels. Click another layer to crop that one instead.
 - **Canvas.** Click **Canvas Size…** in the options bar. The dialog offers two choices:
@@ -71,12 +75,13 @@ Both kinds of crop are **non-destructive**. A canvas crop only moves the canvas 
 
 ## Using the Paint Bucket
 
-Press **G**, or click **Fill**. Select a layer first, then click inside it.
+Press **G**, or click the paint bucket icon in the tool bar on the left. Select a layer first, then click inside it.
 
 - The fill only **compares colours on the selected layer** and only **changes the selected layer**. Other layers never affect where it spreads, and clicking never changes the selection.
 - **Colour** is the fill colour (opaque).
 - **Tolerance** (0–255, default 32) is how far each channel (red, green, blue, alpha) may differ from the clicked pixel and still be filled. 0 fills only the exact colour. All fully transparent pixels count as the same colour.
 - **Contiguous** on fills only the connected area you clicked. Off fills every matching pixel in the layer.
+- **Feather** (0–250 px, default 0) softens the fill's edge. The fill fades out over roughly that many pixels on each side of the edge, measured in the layer's own pixels. Where the fill reaches the layer's edge, it stays solid. With "fills on a new layer" on, the soft edge becomes the new layer's transparency.
 - The fill stays inside the layer's crop and follows its transform, so it works on rotated or distorted layers.
 - **Settings… → "Paint Bucket fills on a new layer"** decides what a fill changes. Off (the default) paints the layer's own pixels. On puts the fill on a new layer named "*layer* fill" right above, lined up pixel for pixel, and leaves the original untouched. The setting is remembered.
 
@@ -93,7 +98,7 @@ The app imports SVG, but not `.ai` or `.eps`. Convert those files once, for exam
 
 ## Using the Transform tool
 
-Press **T**, or click **Transform**, to put handles on the active layer. Every drag is a single undo step, and transforms are non-destructive: **Reset** restores the original size and orientation without any loss.
+Press **T**, or click the transform icon in the tool bar on the left, to put handles on the active layer. Every drag is a single undo step, and transforms are non-destructive: **Reset** restores the original size and orientation without any loss.
 
 | Mode | Drag a corner | Drag an edge | Drag outside the box | Drag inside |
 |---|---|---|---|---|
@@ -102,7 +107,7 @@ Press **T**, or click **Transform**, to put handles on the active layer. Every d
 | **Skew** | Resize | Slide the edge (skew) | Rotate | Move |
 | **Distort** | Move the corner freely (perspective) | Move the edge freely | Rotate | Move |
 
-A distort that would fold the image over itself is refused, so the layer stays where it was until the shape is valid again. Press **V** to go back to the Move tool.
+A distort that would fold the image over itself is refused, so the layer stays where it was until the shape is valid again. Press **M** (or **V**) to go back to the Move tool.
 
 ## Tests
 

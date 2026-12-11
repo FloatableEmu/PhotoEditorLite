@@ -17,9 +17,11 @@ import {
   MAX_FILL_TOLERANCE,
   computeFillMask,
   computeFillRegion,
-  createImageFromMask,
+  MAX_FEATHER_RADIUS_PX,
+  computeFillCoverage,
+  createImageFromCoverage,
   mapDocumentPointToSourcePixel,
-  paintMaskOverImage,
+  paintCoverageOverImage,
   parseHexColor,
   type FillOptions,
   type RgbaColor,
@@ -43,6 +45,8 @@ import { ViewportController, isKeyboardOwnedByControl, type ViewportElements } f
 /** All DOM elements the app needs. */
 export interface AppElements {
   readonly toolbar: HTMLElement;
+  /** Vertical bar of tool buttons on the left. */
+  readonly toolBar: HTMLElement;
   /** Row under the toolbar holding the active tool's options. */
   readonly optionsBar: HTMLElement;
   readonly viewport: ViewportElements;
@@ -106,13 +110,14 @@ export class PhotoshopLiteApp {
     this.undoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]');
     this.redoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="redo"]');
     this.attachToolbarHandlers(elements.toolbar);
+    this.attachToolbarHandlers(elements.toolBar);
     this.attachToolbarHandlers(elements.optionsBar);
     this.canvasSizeDialog = new CanvasSizeDialog(elements.canvasSizeDialog);
     this.openSettingsDialog = bindSettingsDialog(elements.settingsDialog, this.settings);
     this.optionsBar = elements.optionsBar;
     this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
-    this.toolState.subscribe(() => this.syncToolButtons(elements.toolbar, elements.optionsBar));
-    this.syncToolButtons(elements.toolbar, elements.optionsBar);
+    this.toolState.subscribe(() => this.syncToolButtons(elements.toolBar, elements.optionsBar));
+    this.syncToolButtons(elements.toolBar, elements.optionsBar);
     this.attachKeyboardShortcuts();
 
     this.viewport.zoomToFit();
@@ -153,7 +158,7 @@ export class PhotoshopLiteApp {
    * Highlights the active tool and mode, and shows each tool's
    * options only while that tool is active.
    */
-  private syncToolButtons(toolbar: HTMLElement, optionsBar: HTMLElement): void {
+  private syncToolButtons(toolBar: HTMLElement, optionsBar: HTMLElement): void {
     const activeTool = this.toolState.getTool();
     const activeMode = this.toolState.getTransformMode();
     const optionsHint = optionsBar.querySelector<HTMLElement>("#options-hint");
@@ -164,7 +169,7 @@ export class PhotoshopLiteApp {
     if (cropOptions) {
       cropOptions.hidden = activeTool !== "crop";
     }
-    for (const toolButton of toolbar.querySelectorAll<HTMLElement>("[data-tool]")) {
+    for (const toolButton of toolBar.querySelectorAll<HTMLElement>("[data-tool]")) {
       toolButton.classList.toggle("selected", toolButton.dataset.tool === activeTool);
     }
     for (const modeButton of optionsBar.querySelectorAll<HTMLElement>("[data-transform-mode]")) {
@@ -203,16 +208,21 @@ export class PhotoshopLiteApp {
       if (!layerImage) {
         return;
       }
-      const { fillColor, fillOptions } = this.readFillOptions();
-      const fillMask = computeFillMask(layerImage, computeFillRegion(activeLayer), seedPixel, fillOptions);
+      const { fillColor, fillOptions, featherRadius } = this.readFillOptions();
+      const fillRegion = computeFillRegion(activeLayer);
+      const fillMask = computeFillMask(layerImage, fillRegion, seedPixel, fillOptions);
+      const fillCoverage = computeFillCoverage(fillMask, layerImage.width, fillRegion, featherRadius);
+      if (!fillCoverage) {
+        return;
+      }
       const pixelSourceId = this.allocatePixelSourceId();
       if (this.settings.get().fillCreatesNewLayer) {
-        const fillPixels = createImageFromMask(layerImage.width, layerImage.height, fillMask, fillColor);
+        const fillPixels = createImageFromCoverage(layerImage.width, layerImage.height, fillCoverage, fillColor);
         this.renderer.uploadRgbaBytes(pixelSourceId, layerImage.width, layerImage.height, fillPixels);
         const fillLayer = this.createFillLayer(activeLayer, pixelSourceId);
         this.store.applyChange((currentDocument) => insertLayerAbove(currentDocument, fillLayer, activeLayer.id));
       } else {
-        const filledPixels = paintMaskOverImage(layerImage, fillMask, fillColor);
+        const filledPixels = paintCoverageOverImage(layerImage, fillCoverage, fillColor);
         this.renderer.uploadRgbaBytes(pixelSourceId, layerImage.width, layerImage.height, filledPixels);
         this.store.applyChange((currentDocument) => replaceLayerPixelSource(currentDocument, activeLayer.id, pixelSourceId));
       }
@@ -241,19 +251,18 @@ export class PhotoshopLiteApp {
 
   /**
    * Reads the Paint Bucket options from the options bar.
-   * @returns Fill colour, and tolerance (whole number 0..255) and contiguous mode.
+   * @returns Fill colour, mask options (tolerance, contiguous) and feather radius in source pixels.
    */
-  private readFillOptions(): { fillColor: RgbaColor; fillOptions: FillOptions } {
+  private readFillOptions(): { fillColor: RgbaColor; fillOptions: FillOptions; featherRadius: number } {
     const colorInput = this.optionsBar.querySelector<HTMLInputElement>("#fill-color");
-    const toleranceInput = this.optionsBar.querySelector<HTMLInputElement>("#fill-tolerance");
     const contiguousInput = this.optionsBar.querySelector<HTMLInputElement>("#fill-contiguous");
-    const typedTolerance = Math.round(Number(toleranceInput?.value));
-    const tolerance = Number.isFinite(typedTolerance) && toleranceInput?.value.trim() !== ""
-      ? Math.min(MAX_FILL_TOLERANCE, Math.max(0, typedTolerance))
-      : DEFAULT_FILL_TOLERANCE;
     return {
       fillColor: parseHexColor(colorInput?.value ?? "#000000"),
-      fillOptions: { tolerance, contiguous: contiguousInput?.checked ?? true },
+      fillOptions: {
+        tolerance: readWholeNumberInput(this.optionsBar.querySelector("#fill-tolerance"), 0, MAX_FILL_TOLERANCE, DEFAULT_FILL_TOLERANCE),
+        contiguous: contiguousInput?.checked ?? true,
+      },
+      featherRadius: readWholeNumberInput(this.optionsBar.querySelector("#fill-feather"), 0, MAX_FEATHER_RADIUS_PX, 0),
     };
   }
 
@@ -478,7 +487,7 @@ export class PhotoshopLiteApp {
     });
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, V (move), T or Ctrl+T (transform), C (crop), G (paint bucket). */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket). */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -498,6 +507,7 @@ export class PhotoshopLiteApp {
         t: () => this.toolState.setTool("transform"),
         c: () => this.toolState.setTool("crop"),
         g: () => this.toolState.setTool("fill"),
+        m: () => this.toolState.setTool("move"),
         "Ctrl+t": () => this.toolState.setTool("transform"),
       };
       const shortcut = shortcuts[shortcutKey];
@@ -507,6 +517,22 @@ export class PhotoshopLiteApp {
       }
     });
   }
+}
+
+/**
+ * Reads a whole number from a number field, clamped to a range.
+ * @param input - Field to read (may be missing).
+ * @param minimum - Smallest allowed value.
+ * @param maximum - Largest allowed value.
+ * @param fallback - Used when the field is missing, empty or not a number.
+ * @returns The value.
+ */
+function readWholeNumberInput(input: HTMLInputElement | null, minimum: number, maximum: number, fallback: number): number {
+  const typedValue = Math.round(Number(input?.value));
+  if (!input || input.value.trim() === "" || !Number.isFinite(typedValue)) {
+    return fallback;
+  }
+  return Math.min(maximum, Math.max(minimum, typedValue));
 }
 
 /**

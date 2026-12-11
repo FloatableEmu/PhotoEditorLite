@@ -14,11 +14,6 @@
       <button type="button" data-action="export-png" title="Export the composite as a PNG with transparency">Export PNG…</button>
       <button type="button" data-action="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
       <button type="button" data-action="redo" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" disabled>Redo</button>
-      <span class="toolbar-separator"></span>
-      <button type="button" data-tool="move" title="Move tool (V): drag layers">Move</button>
-      <button type="button" data-tool="transform" title="Transform tool (T): resize, rotate, skew, distort">Transform</button>
-      <button type="button" data-tool="crop" title="Crop tool (C): crop a layer, or resize the canvas">Crop</button>
-      <button type="button" data-tool="fill" title="Paint Bucket (G): fill an area of the selected layer">Fill</button>
       <span class="toolbar-spacer"></span>
       <button type="button" data-action="zoom-to-fit" title="Fit the document in the window">Fit</button>
       <button type="button" data-action="zoom-actual" title="Zoom to 100%">100%</button>
@@ -42,10 +37,18 @@
         <label title="Fill colour">Colour <input type="color" id="fill-color" value="#000000" /></label>
         <label title="How different a colour may be (0–255) and still be filled">Tolerance <input type="number" id="fill-tolerance" min="0" max="255" step="1" value="32" /></label>
         <label title="On: only the connected area you click. Off: every matching pixel in the layer."><input type="checkbox" id="fill-contiguous" checked /> Contiguous</label>
+        <label title="Softens the fill's edge over about this many pixels (0 = hard edge)">Feather <input type="number" id="fill-feather" min="0" max="250" step="1" value="0" /> px</label>
         <span class="options-hint">Fills the selected layer only. Settings… chooses whether it paints the layer or a new layer.</span>
       </span>
     </nav>
     <main class="workspace">
+      <!-- Tool buttons show an icon; the tooltip reads "Tool Name (Shortcut)". -->
+      <nav class="tool-bar" id="tool-bar" aria-label="Tools">
+        <button type="button" data-tool="move" title="Move (M)" aria-label="Move (M)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg></button>
+        <button type="button" data-tool="transform" title="Transform (T)" aria-label="Transform (T)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14"/><rect class="tool-icon-fill" x="3" y="3" width="4" height="4"/><rect class="tool-icon-fill" x="17" y="3" width="4" height="4"/><rect class="tool-icon-fill" x="17" y="17" width="4" height="4"/><rect class="tool-icon-fill" x="3" y="17" width="4" height="4"/></svg></button>
+        <button type="button" data-tool="crop" title="Crop (C)" aria-label="Crop (C)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v16h16M2 6h16v16"/></svg></button>
+        <button type="button" data-tool="fill" title="Paint Bucket (G)" aria-label="Paint Bucket (G)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l7-7 8 8-7 7z"/><path d="M4 11h15"/><path d="M20 15c0 0 2 2.5 2 3.8a2 2 0 0 1-4 0c0-1.3 2-3.8 2-3.8z"/></svg></button>
+      </nav>
       <section class="viewport" id="viewport" aria-label="Canvas">
         <canvas id="render-canvas"></canvas>
         <svg class="overlay" id="overlay" aria-hidden="true"></svg>

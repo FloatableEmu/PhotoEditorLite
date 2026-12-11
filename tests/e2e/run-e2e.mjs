@@ -347,7 +347,11 @@ async function main() {
       }
       return expected;
     };
-    await fillPage.keyboard.press("g");
+    await fillPage.keyboard.press("m");
+    const moveSelectedByM = await fillPage.locator('#tool-bar [data-tool="move"].selected').count();
+    const toolTooltips = await fillPage.$$eval("#tool-bar [data-tool]", (buttons) => buttons.map((button) => button.title));
+    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)", toolTooltips.join("|"));
+    await fillPage.click('#tool-bar [data-tool="fill"]');
     await fillPage.fill("#fill-color", "#ff0000");
 
     // 6a. Contiguous, tolerance 32: the left area including the near-white pixel; the wall stops it.
@@ -359,6 +363,19 @@ async function main() {
     await fillPage.keyboard.press("Control+z");
     const undoneFillExport = await exportAndDecode(fillPage, "fill-undone.png");
     check("undo restores the layer pixels exactly", describeDifferences(undoneFillExport.pixels, fillExpected, 16).length === 0);
+
+    // 6a2. Feather 4: the fill fades across the wall instead of stopping dead at it.
+    await fillPage.fill("#fill-feather", "4");
+    await clickFillPixel(1, 1);
+    const featherExport = await exportAndDecode(fillPage, "fill-feathered.png");
+    const featherPixel = (pixelX, pixelY) => [...featherExport.pixels.subarray((pixelY * 16 + pixelX) * 4, (pixelY * 16 + pixelX) * 4 + 4)].join(",");
+    check(
+      "feathered fill is solid inside, soft across the edge, untouched far away",
+      featherPixel(0, 5) === "255,0,0,255" && featherPixel(8, 5) !== "255,0,0,255" && featherPixel(8, 5) !== "255,255,255,255" && featherPixel(15, 5) === "255,255,255,255",
+      `${featherPixel(0, 5)} | ${featherPixel(8, 5)} | ${featherPixel(15, 5)}`,
+    );
+    await fillPage.keyboard.press("Control+z");
+    await fillPage.fill("#fill-feather", "0");
 
     // 6b. Not contiguous, tolerance 0: every pure-white pixel on both sides, but not the 250 grey.
     await fillPage.fill("#fill-tolerance", "0");

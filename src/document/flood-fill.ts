@@ -148,33 +148,191 @@ function fillContiguousRuns(
   }
 }
 
+/** Largest feather radius offered, in source pixels. */
+export const MAX_FEATHER_RADIUS_PX = 250;
+
 /**
- * Paints the fill colour over a copy of the image wherever the mask is set
- * (the "modify layer pixels" behaviour).
- * @param image - Original layer pixels (not changed).
+ * How strongly each pixel is filled, 0..1, inside a bounding box. Only the
+ * box around the filled area (plus the feather spread) is stored, so a small
+ * fill on a huge layer stays cheap.
+ */
+export interface FillCoverage {
+  /** Box in image pixels that holds every non-zero coverage value. */
+  readonly box: Rect;
+  /** box.width * box.height values, rows top to bottom. */
+  readonly values: Float32Array;
+}
+
+/**
+ * Turns a hard fill mask into soft coverage. With radius 0 the coverage is
+ * exactly the mask. Otherwise the mask is blurred (two box-blur passes per
+ * axis, close to a Gaussian), so edges fade over roughly 2 x radius pixels,
+ * half inside and half outside the original edge, like Photoshop's feather.
+ * The fade never leaves the fill region (the layer's crop window).
  * @param mask - Output of computeFillMask.
+ * @param imageWidth - Width of the layer image.
+ * @param region - Fill region the coverage must stay inside.
+ * @param featherRadius - Softness in pixels (0 = hard edge).
+ * @returns Coverage, or null when the mask is empty.
+ */
+export function computeFillCoverage(mask: Uint8Array, imageWidth: number, region: Rect, featherRadius: number): FillCoverage | null {
+  const maskBounds = findMaskBounds(mask, imageWidth, region);
+  if (!maskBounds) {
+    return null;
+  }
+  const passRadius = Math.ceil(Math.min(MAX_FEATHER_RADIUS_PX, Math.max(0, featherRadius)) / 2);
+  const spread = passRadius * 2;
+  const left = Math.max(region.x, maskBounds.x - spread);
+  const top = Math.max(region.y, maskBounds.y - spread);
+  const right = Math.min(region.x + region.width, maskBounds.x + maskBounds.width + spread);
+  const bottom = Math.min(region.y + region.height, maskBounds.y + maskBounds.height + spread);
+  const box = { x: left, y: top, width: right - left, height: bottom - top };
+  const values = new Float32Array(box.width * box.height);
+  for (let rowIndex = 0; rowIndex < box.height; rowIndex += 1) {
+    const maskRowStart = (box.y + rowIndex) * imageWidth + box.x;
+    for (let columnIndex = 0; columnIndex < box.width; columnIndex += 1) {
+      values[rowIndex * box.width + columnIndex] = mask[maskRowStart + columnIndex]!;
+    }
+  }
+  if (passRadius > 0) {
+    const scratch = new Float32Array(Math.max(box.width, box.height));
+    for (let passIndex = 0; passIndex < 2; passIndex += 1) {
+      boxBlurLines(values, box.width, box.height, passRadius, "rows", scratch);
+      boxBlurLines(values, box.width, box.height, passRadius, "columns", scratch);
+    }
+  }
+  return { box, values };
+}
+
+/**
+ * Paints the fill colour over a copy of the image, blended by coverage
+ * (the "modify layer pixels" behaviour). Full coverage replaces the pixel
+ * outright; partial coverage composites the colour over it (source-over).
+ * @param image - Original layer pixels (not changed).
+ * @param coverage - Output of computeFillCoverage.
  * @param color - Fill colour.
  * @returns New pixel buffer.
  */
-export function paintMaskOverImage(image: RgbaImage, mask: Uint8Array, color: RgbaColor): Uint8Array {
+export function paintCoverageOverImage(image: RgbaImage, coverage: FillCoverage, color: RgbaColor): Uint8Array {
   const result = new Uint8Array(image.pixels);
-  writeColorWhereMasked(result, mask, color);
+  forEachCoveredPixel(image.width, coverage, (byteIndex, strength) => {
+    const sourceAlpha = (color.alpha / 255) * strength;
+    const destinationAlpha = result[byteIndex + 3]! / 255;
+    const outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha);
+    if (outputAlpha <= 0) {
+      return;
+    }
+    // Straight-alpha source-over, one channel at a time.
+    const blendChannel = (sourceChannel: number, destinationChannel: number): number =>
+      Math.round((sourceChannel * sourceAlpha + destinationChannel * destinationAlpha * (1 - sourceAlpha)) / outputAlpha);
+    result[byteIndex] = blendChannel(color.red, result[byteIndex]!);
+    result[byteIndex + 1] = blendChannel(color.green, result[byteIndex + 1]!);
+    result[byteIndex + 2] = blendChannel(color.blue, result[byteIndex + 2]!);
+    result[byteIndex + 3] = Math.round(outputAlpha * 255);
+  });
   return result;
 }
 
 /**
- * Builds a transparent image holding only the filled pixels
- * (the "fill on a new layer" behaviour).
+ * Builds a transparent image holding only the fill, its alpha following the
+ * coverage (the "fill on a new layer" behaviour).
  * @param width - Image width.
  * @param height - Image height.
- * @param mask - Output of computeFillMask.
+ * @param coverage - Output of computeFillCoverage.
  * @param color - Fill colour.
  * @returns New pixel buffer.
  */
-export function createImageFromMask(width: number, height: number, mask: Uint8Array, color: RgbaColor): Uint8Array {
+export function createImageFromCoverage(width: number, height: number, coverage: FillCoverage, color: RgbaColor): Uint8Array {
   const result = new Uint8Array(width * height * 4);
-  writeColorWhereMasked(result, mask, color);
+  forEachCoveredPixel(width, coverage, (byteIndex, strength) => {
+    result[byteIndex] = color.red;
+    result[byteIndex + 1] = color.green;
+    result[byteIndex + 2] = color.blue;
+    result[byteIndex + 3] = Math.round(color.alpha * strength);
+  });
   return result;
+}
+
+/**
+ * Calls back for every pixel with coverage above zero.
+ * Values within a hair of 1 count as exactly 1, so blur round-off never
+ * leaves a fully covered pixel a shade short.
+ */
+function forEachCoveredPixel(imageWidth: number, coverage: FillCoverage, visit: (byteIndex: number, strength: number) => void): void {
+  const { box, values } = coverage;
+  for (let rowIndex = 0; rowIndex < box.height; rowIndex += 1) {
+    for (let columnIndex = 0; columnIndex < box.width; columnIndex += 1) {
+      const rawStrength = values[rowIndex * box.width + columnIndex]!;
+      if (rawStrength <= 1e-6) {
+        continue;
+      }
+      const strength = rawStrength >= 1 - 1e-6 ? 1 : rawStrength;
+      visit(((box.y + rowIndex) * imageWidth + box.x + columnIndex) * 4, strength);
+    }
+  }
+}
+
+/** @returns The smallest rectangle holding every set mask pixel inside the region, or null. */
+function findMaskBounds(mask: Uint8Array, imageWidth: number, region: Rect): Rect | null {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = -1;
+  let maxY = -1;
+  for (let rowIndex = region.y; rowIndex < region.y + region.height; rowIndex += 1) {
+    for (let columnIndex = region.x; columnIndex < region.x + region.width; columnIndex += 1) {
+      if (mask[rowIndex * imageWidth + columnIndex]) {
+        minX = Math.min(minX, columnIndex);
+        maxX = Math.max(maxX, columnIndex);
+        minY = Math.min(minY, rowIndex);
+        maxY = Math.max(maxY, rowIndex);
+      }
+    }
+  }
+  return maxX < 0 ? null : { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+/**
+ * One box-blur pass along every row or every column, in place, using a
+ * running sum (cost independent of radius). Past the ends of a line the edge
+ * value repeats, so a fill that reaches the layer's edge stays solid there
+ * instead of fading out. (Where the box was widened past the fill, the
+ * repeated edge value is 0, so that side still fades.)
+ * @param values - Grid of width * height values.
+ * @param width - Grid width.
+ * @param height - Grid height.
+ * @param radius - Box half-width; the box spans 2 * radius + 1 pixels.
+ * @param direction - Blur along rows or along columns.
+ * @param scratch - Buffer at least as long as the longest line.
+ */
+function boxBlurLines(
+  values: Float32Array,
+  width: number,
+  height: number,
+  radius: number,
+  direction: "rows" | "columns",
+  scratch: Float32Array,
+): void {
+  const lineCount = direction === "rows" ? height : width;
+  const lineLength = direction === "rows" ? width : height;
+  const stride = direction === "rows" ? 1 : width;
+  const boxSize = radius * 2 + 1;
+  for (let lineIndex = 0; lineIndex < lineCount; lineIndex += 1) {
+    const lineStart = direction === "rows" ? lineIndex * width : lineIndex;
+    for (let position = 0; position < lineLength; position += 1) {
+      scratch[position] = values[lineStart + position * stride]!;
+    }
+    const lastPosition = lineLength - 1;
+    const sampleAt = (position: number): number => scratch[Math.min(lastPosition, Math.max(0, position))]!;
+    // Sum of the window centred on position 0.
+    let windowSum = 0;
+    for (let offset = -radius; offset <= radius; offset += 1) {
+      windowSum += sampleAt(offset);
+    }
+    for (let position = 0; position < lineLength; position += 1) {
+      values[lineStart + position * stride] = windowSum / boxSize;
+      windowSum += sampleAt(position + radius + 1) - sampleAt(position - radius);
+    }
+  }
 }
 
 /**
@@ -200,19 +358,6 @@ export function countMaskedPixels(mask: Uint8Array): number {
     maskedCount += isMasked;
   }
   return maskedCount;
-}
-
-/** Writes the colour into every masked pixel of a buffer, in place. */
-function writeColorWhereMasked(pixels: Uint8Array, mask: Uint8Array, color: RgbaColor): void {
-  for (let pixelIndex = 0; pixelIndex < mask.length; pixelIndex += 1) {
-    if (mask[pixelIndex]) {
-      const byteIndex = pixelIndex * 4;
-      pixels[byteIndex] = color.red;
-      pixels[byteIndex + 1] = color.green;
-      pixels[byteIndex + 2] = color.blue;
-      pixels[byteIndex + 3] = color.alpha;
-    }
-  }
 }
 
 /** Reads one pixel as a colour. */
