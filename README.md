@@ -58,10 +58,14 @@ npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
 
 ## Using the Crop tool
 
-Press **C**, or click **Crop**. The options bar lets you choose what to crop:
+Press **C**, or click **Crop**.
 
-- **Canvas.** A box appears around the canvas. Drag its handles to resize it, drag inside it to move it, or drag outside it to draw a new box. Then press **Apply** (Enter) or **Cancel** (Esc). You can drag the box past the edges to **extend** the canvas with transparent space.
-- **Layer.** Drag the active layer's handles to trim that layer. Cropping follows the layer's rotation, skew and perspective, and snaps to whole source pixels.
+- **Layer.** Drag the active layer's handles to trim that layer. While the Crop tool is active, the parts of the layer that the crop hides are shown faded, with a dashed outline around the full image, so you can see what you are cutting away. Cropping follows the layer's rotation, skew and perspective, and snaps to whole source pixels. Click another layer to crop that one instead.
+- **Canvas.** Click **Canvas Size…** in the options bar. The dialog offers two choices:
+  - **Crop to visible content** trims the canvas to the outermost non-transparent pixels of all visible layers. The dialog shows the size you will get. Layers that hang past the canvas edge count too, so the canvas can grow to include them.
+  - **Pixel size** sets an exact width and height. With **Linked** on, changing one value changes the other to keep the current canvas proportions. The **Anchor** grid picks which part of the canvas stays put (centre by default). A size larger than the canvas adds transparent space.
+
+  **Apply** (or Enter) applies; **Cancel** (or Esc) leaves the canvas unchanged.
 
 Both kinds of crop are **non-destructive**. A canvas crop only moves the canvas edges, so pixels outside the canvas still exist. A layer crop can be dragged back out to bring back pixels, all the way to the full original image. Every crop is a single undo step.
 

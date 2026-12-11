@@ -17,7 +17,7 @@
       <span class="toolbar-separator"></span>
       <button type="button" data-tool="move" title="Move tool (V): drag layers">Move</button>
       <button type="button" data-tool="transform" title="Transform tool (T): resize, rotate, skew, distort">Transform</button>
-      <button type="button" data-tool="crop" title="Crop tool (C): crop the canvas or a layer">Crop</button>
+      <button type="button" data-tool="crop" title="Crop tool (C): crop a layer, or resize the canvas">Crop</button>
       <span class="toolbar-spacer"></span>
       <button type="button" data-action="zoom-to-fit" title="Fit the document in the window">Fit</button>
       <button type="button" data-action="zoom-actual" title="Zoom to 100%">100%</button>
@@ -33,10 +33,8 @@
         <button type="button" data-action="reset-transform" title="Restore the layer's original size and orientation">Reset</button>
       </span>
       <span class="tool-options" id="crop-options" hidden>
-        <button type="button" data-crop-target="canvas" title="Crop or extend the whole canvas. Drag the box, then Apply (Enter).">Canvas</button>
-        <button type="button" data-crop-target="layer" title="Drag the active layer's handles to crop it. Drag back out to restore.">Layer</button>
-        <button type="button" data-action="apply-crop" data-canvas-crop-only title="Apply the canvas crop (Enter)">Apply</button>
-        <button type="button" data-action="cancel-crop" data-canvas-crop-only title="Reset the crop box (Esc)">Cancel</button>
+        <button type="button" data-action="open-canvas-size" title="Crop the canvas to its visible content, or set an exact pixel size">Canvas Size…</button>
+        <span class="options-hint">Layer: drag the active layer's handles to crop it; the faded area is what gets hidden. Drag back out to restore.</span>
       </span>
     </nav>
     <main class="workspace">
@@ -72,6 +70,36 @@
       </aside>
     </main>
     <footer class="status-bar" id="status-bar"></footer>
+    <dialog class="canvas-size-dialog" id="canvas-size-dialog" aria-labelledby="canvas-size-title">
+      <form data-role="form">
+        <h2 id="canvas-size-title">Canvas Size</h2>
+        <p class="dialog-note">Current: <span data-role="current-size"></span></p>
+        <label class="dialog-choice">
+          <input type="radio" name="canvas-size-mode" value="visible" data-role="mode-visible" />
+          Crop to visible content
+        </label>
+        <p class="dialog-note dialog-indent" data-role="visible-result"></p>
+        <label class="dialog-choice">
+          <input type="radio" name="canvas-size-mode" value="pixels" data-role="mode-pixels" />
+          Pixel size
+        </label>
+        <fieldset class="pixel-fields dialog-indent" data-role="pixel-fields">
+          <div class="pixel-size-row">
+            <label>Width <input type="number" min="1" max="16384" step="1" data-role="width" /> px</label>
+            <button type="button" class="link-toggle" data-role="link" title="Linked: keep the canvas aspect ratio when one value changes">Linked</button>
+            <label>Height <input type="number" min="1" max="16384" step="1" data-role="height" /> px</label>
+          </div>
+          <div class="anchor-row">
+            <span>Anchor</span>
+            <div class="anchor-grid" data-role="anchor-grid" role="group" aria-label="Anchor"></div>
+          </div>
+        </fieldset>
+        <div class="dialog-buttons">
+          <button type="button" data-role="cancel">Cancel</button>
+          <button type="submit" data-role="apply">Apply</button>
+        </div>
+      </form>
+    </dialog>
     <input type="file" id="fallback-file-input" accept="image/png,image/jpeg,image/webp" multiple hidden />
     <script type="module" src="/src/main.ts"></script>
   </body>

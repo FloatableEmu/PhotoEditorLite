@@ -211,7 +211,6 @@ async function main() {
 
     // 3b. Layer crop: drag the overlay's right edge (doc x 52) to x 42 -> keeps source columns 0..9.
     await page.keyboard.press("c");
-    await page.click('[data-crop-target="layer"]');
     await page.mouse.move(documentOriginX + 52, documentOriginY + 17);
     await page.mouse.down();
     await page.mouse.move(documentOriginX + 47, documentOriginY + 17, { steps: 3 });
@@ -225,28 +224,58 @@ async function main() {
     const layerCropExpected = compositeOpaque(baseExpected, 64, halfOverlay, 10, 20, 32, 7);
     const layerCropDifferences = describeDifferences(layerCropExport.pixels, layerCropExpected, 64);
     check("layer crop trims the layer to whole source pixels", layerCropDifferences.length === 0, layerCropDifferences.slice(0, 4).join("; "));
+
+    // 3c. Crop preview: while the Crop tool is active, the cropped-away part
+    //     (doc x 42..52) is drawn as a faint ghost; with Move it disappears.
+    const ghostProbe = { x: documentOriginX + 47, y: documentOriginY + 17, width: 1, height: 1 };
+    const ghostOutlineCount = await page.locator(".crop-extent-outline").count();
+    const pixelWithGhost = await page.screenshot({ clip: ghostProbe });
+    await page.screenshot({ path: path.join(outputDirectory, "layer-crop-ghost.png"), clip: { x: documentOriginX - 10, y: documentOriginY - 10, width: 84, height: 68 } });
+    await page.keyboard.press("v");
+    const pixelWithoutGhost = await page.screenshot({ clip: ghostProbe });
+    check("crop preview ghosts the cropped-away pixels", ghostOutlineCount === 1 && !pixelWithGhost.equals(pixelWithoutGhost), `outline count ${ghostOutlineCount}`);
+    await page.keyboard.press("c");
     await page.keyboard.press("Control+z");
 
-    // 3c. Canvas crop: drag the box's top-left corner from (0,0) to (10,5), press Enter.
-    await page.click('[data-crop-target="canvas"]');
-    await page.mouse.move(documentOriginX, documentOriginY);
-    await page.mouse.down();
-    await page.mouse.move(documentOriginX + 5, documentOriginY + 2, { steps: 3 });
-    await page.mouse.move(documentOriginX + 10, documentOriginY + 5, { steps: 3 });
-    await page.mouse.up();
-    await page.keyboard.press("Enter");
-    const canvasCropStatus = await page.textContent("#status-bar");
-    const canvasCropExport = await exportAndDecode(page, "canvas-cropped.png");
-    const canvasCropExpected = new Uint8Array(54 * 43 * 4);
-    for (let rowIndex = 0; rowIndex < 43; rowIndex += 1) {
-      const sourceStart = ((rowIndex + 5) * 64 + 10) * 4;
-      canvasCropExpected.set(expectedComposite.subarray(sourceStart, sourceStart + 54 * 4), rowIndex * 54 * 4);
+    // 3d. Canvas Size dialog, pixel size: linked width 32 -> height 24, centre anchor
+    //     keeps the middle of the 64x48 canvas (origin 16,12).
+    await page.click('[data-action="open-canvas-size"]');
+    await page.check('[data-role="mode-pixels"]');
+    await page.fill('[data-role="width"]', "32");
+    const linkedHeight = await page.inputValue('[data-role="height"]');
+    check("linked size keeps the canvas aspect ratio", linkedHeight === "24", `height ${linkedHeight}`);
+    await page.click('[data-role="apply"]');
+    const pixelSizeStatus = await page.textContent("#status-bar");
+    const pixelSizeExport = await exportAndDecode(page, "canvas-pixel-size.png");
+    const pixelSizeExpected = new Uint8Array(32 * 24 * 4);
+    for (let rowIndex = 0; rowIndex < 24; rowIndex += 1) {
+      const sourceStart = ((rowIndex + 12) * 64 + 16) * 4;
+      pixelSizeExpected.set(expectedComposite.subarray(sourceStart, sourceStart + 32 * 4), rowIndex * 32 * 4);
     }
-    const canvasCropDifferences = canvasCropExport.width === 54 ? describeDifferences(canvasCropExport.pixels, canvasCropExpected, 54) : ["wrong size"];
-    check("canvas crop resizes the canvas and keeps pixels in place", canvasCropStatus.includes("54 × 43") && canvasCropDifferences.length === 0, `${canvasCropExport.width}x${canvasCropExport.height} ${canvasCropDifferences.slice(0, 3).join("; ")}`);
+    const pixelSizeDifferences = pixelSizeExport.width === 32 ? describeDifferences(pixelSizeExport.pixels, pixelSizeExpected, 32) : ["wrong size"];
+    check("pixel size crops around the anchor and keeps pixels in place", pixelSizeStatus.includes("32 × 24") && pixelSizeDifferences.length === 0, `${pixelSizeExport.width}x${pixelSizeExport.height} ${pixelSizeDifferences.slice(0, 3).join("; ")}`);
     await page.keyboard.press("Control+z");
     const restoredStatus = await page.textContent("#status-bar");
     check("undo restores the canvas size", restoredStatus.includes("64 × 48"), restoredStatus);
+
+    // 3e. Crop to visible content: with the base hidden only the opaque 20x20
+    //     overlay at (32,7) is visible, so the canvas becomes exactly that.
+    await page.click('.layer-item:last-child .visibility-toggle');
+    await page.click('[data-action="open-canvas-size"]');
+    const visibleResultText = await page.textContent('[data-role="visible-result"]');
+    await page.click('[data-role="apply"]');
+    const visibleCropExport = await exportAndDecode(page, "canvas-visible-content.png");
+    const visibleCropDifferences = visibleCropExport.width === 20 ? describeDifferences(visibleCropExport.pixels, overlayExpected, 20) : ["wrong size"];
+    check("crop to visible content trims to the outermost visible pixels", visibleCropExport.height === 20 && visibleCropDifferences.length === 0, `${visibleResultText} -> ${visibleCropExport.width}x${visibleCropExport.height} ${visibleCropDifferences.slice(0, 3).join("; ")}`);
+    await page.keyboard.press("Control+z");
+    await page.click('.layer-item:last-child .visibility-toggle');
+
+    // 3f. Esc cancels the dialog without changing anything.
+    await page.click('[data-action="open-canvas-size"]');
+    await page.keyboard.press("Escape");
+    const afterCancelStatus = await page.textContent("#status-bar");
+    const dialogClosed = await page.evaluate(() => !document.getElementById("canvas-size-dialog").open);
+    check("Esc closes the canvas dialog without changes", dialogClosed && afterCancelStatus.includes("64 × 48"), afterCancelStatus);
     await page.keyboard.press("v");
     await page.click('[data-action="zoom-to-fit"]');
 

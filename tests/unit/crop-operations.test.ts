@@ -6,7 +6,10 @@ import {
   applyLayerCrop,
   cropCanvasToRect,
   cropLayerFromHandle,
-  resizeCanvasCropRect,
+  computeCanvasRectForSize,
+  computeFullSourceQuad,
+  computeLinkedDimension,
+  computeVisibleLayersRegion,
   roundCanvasRect,
 } from "../../src/document/crop-operations";
 
@@ -38,10 +41,22 @@ describe("canvas crop", () => {
     expect(roundCanvasRect({ x: 50.4, y: 40, width: -20.2, height: 0 })).toEqual({ x: 30, y: 40, width: 20, height: 1 });
   });
 
-  it("moves only the sides a handle owns", () => {
-    const start = { x: 0, y: 0, width: 100, height: 100 };
-    expect(resizeCanvasCropRect(start, { kind: "edge", index: 1 }, { x: 70, y: 999 })).toEqual({ x: 0, y: 0, width: 70, height: 100 });
-    expect(resizeCanvasCropRect(start, { kind: "corner", index: 0 }, { x: 10, y: 20 })).toEqual({ x: 10, y: 20, width: 90, height: 80 });
+  it("sizes the canvas around an anchor", () => {
+    const document = createEmptyDocument(100, 80);
+    expect(computeCanvasRectForSize(document, 50, 40, { horizontal: 0.5, vertical: 0.5 })).toEqual({ x: 25, y: 20, width: 50, height: 40 });
+    expect(computeCanvasRectForSize(document, 200, 80, { horizontal: 1, vertical: 0 })).toEqual({ x: -100, y: 0, width: 200, height: 80 });
+  });
+
+  it("keeps the aspect ratio when linked", () => {
+    expect(computeLinkedDimension(50, 100, 80)).toBe(40);
+    expect(computeLinkedDimension(333, 1920, 1080)).toBe(187);
+  });
+
+  it("finds the region covering every visible layer, including off-canvas parts", () => {
+    const first = createImageLayer({ name: "a", pixelSourceId: "a", sourceWidth: 10, sourceHeight: 10, positionX: -5, positionY: 2 });
+    const second = createImageLayer({ name: "b", pixelSourceId: "b", sourceWidth: 10, sourceHeight: 10, positionX: 90, positionY: 95 });
+    const document = addLayerOnTop(addLayerOnTop(createEmptyDocument(100, 100), first), second);
+    expect(computeVisibleLayersRegion(document)).toEqual({ x: -5, y: 2, width: 105, height: 103 });
   });
 });
 
@@ -71,6 +86,14 @@ describe("layer crop", () => {
     expect(result.sourceCrop.width).toBe(25);
     expect(result.cornerQuad[1].x).toBeCloseTo(10, 6);
     expect(result.cornerQuad[1].y).toBeCloseTo(45, 6);
+  });
+
+  it("locates the full source of a cropped layer for the preview", () => {
+    const layer = makeLayer();
+    const trimmed = { ...layer, ...cropLayerFromHandle(layer, { kind: "edge", index: 3 }, { x: 40, y: 0 })! };
+    const fullQuad = computeFullSourceQuad(trimmed)!;
+    expect(fullQuad[0].x).toBeCloseTo(10, 6);
+    expect(fullQuad[2].x).toBeCloseTo(110, 6);
   });
 
   it("keeps at least one source pixel", () => {

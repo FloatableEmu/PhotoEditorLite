@@ -4,14 +4,14 @@
  * (one frame per change) instead of a continuous loop, so an idle editor uses
  * no CPU or GPU time.
  */
-import { createQuadFromRect, isPointInsideQuad, type Point, type Quad, type Rect } from "../document/geometry";
+import type { Point, Quad } from "../document/geometry";
 import type { ImageLayer } from "../document/document-model";
-import { applyLayerCrop, cropLayerFromHandle, resizeCanvasCropRect, roundCanvasRect } from "../document/crop-operations";
+import { applyLayerCrop, computeFullSourceQuad, cropLayerFromHandle } from "../document/crop-operations";
 import { getHandlePosition, listTransformHandles, type TransformHandle } from "../document/transform-math";
 import type { DocumentStore } from "../document/document-store";
 import { findLayerById } from "../document/document-model";
 import { findTopmostLayerAtPoint, setActiveLayer, setLayerQuad, translateLayer } from "../document/layer-operations";
-import type { WebGLRenderer } from "../render/webgl-renderer";
+import type { LayerCropPreview, WebGLRenderer } from "../render/webgl-renderer";
 import {
   computeCenteredView,
   computeFitView,
@@ -57,16 +57,6 @@ type PointerGesture =
       readonly startDocument: Point;
       appliedDeltaX: number;
       appliedDeltaY: number;
-    }
-  | {
-      /** Adjusting the canvas crop box: a handle, the whole box (handle null), or a new box. */
-      readonly kind: "canvas-crop";
-      readonly pointerId: number;
-      readonly handle: TransformHandle | null;
-      readonly startRect: Rect;
-      readonly dragStart: Point;
-      /** Box before the press, restored if a click does not drag out a new box. */
-      readonly previousRect: Rect;
     }
   | {
       readonly kind: "layer-crop";
@@ -165,62 +155,63 @@ export class ViewportController {
   /** Draws the canvas and updates the overlay immediately. */
   private renderNow(): void {
     const document = this.store.getDocument();
-    this.renderer.renderViewport(document, this.view, window.devicePixelRatio || 1);
+    this.renderer.renderViewport(document, this.view, window.devicePixelRatio || 1, this.computeCropPreview());
     this.updateSelectionOutline();
     this.elements.dropHint.hidden = document.layers.length > 0;
   }
 
   /**
-   * Redraws the SVG overlay: the canvas crop box while cropping the canvas,
-   * otherwise the active layer's outline (with handles for Transform and
-   * layer Crop).
+   * With the Crop tool, the active layer's cropped-away pixels are drawn as a
+   * faint ghost so the user sees what the crop handles hide.
+   * @returns The ghost to draw, or null when there is nothing to preview.
+   */
+  private computeCropPreview(): LayerCropPreview | null {
+    if (this.toolState.getTool() !== "crop") {
+      return null;
+    }
+    const document = this.store.getDocument();
+    const activeLayer = findLayerById(document, document.activeLayerId);
+    if (!activeLayer || !activeLayer.visible) {
+      return null;
+    }
+    const fullSourceQuad = computeFullSourceQuad(activeLayer);
+    return fullSourceQuad ? { layerId: activeLayer.id, fullSourceQuad } : null;
+  }
+
+  /**
+   * Redraws the SVG overlay: the active layer's outline, with handles for the
+   * Transform and Crop tools. With Crop, the full (uncropped) extent of the
+   * layer is also outlined with a dashed line.
    */
   private updateSelectionOutline(): void {
     const overlay = this.elements.overlay;
     const document = this.store.getDocument();
     const activeLayer = findLayerById(document, document.activeLayerId);
     overlay.replaceChildren();
-    const pendingCanvasCrop = this.toolState.getPendingCanvasCrop();
-    if (this.toolState.getTool() === "crop" && pendingCanvasCrop) {
-      this.drawCanvasCropBox(pendingCanvasCrop);
-      return;
-    }
     if (!activeLayer || !activeLayer.visible) {
       return;
     }
-    const outline = window.document.createElementNS(SVG_NAMESPACE, "polygon");
-    const screenCorners = activeLayer.cornerQuad.map((corner) => documentToScreen(this.view, corner));
-    outline.setAttribute("points", screenCorners.map((corner) => `${corner.x + 0.5},${corner.y + 0.5}`).join(" "));
-    outline.setAttribute("class", "layer-outline");
-    overlay.appendChild(outline);
+    const cropPreview = this.computeCropPreview();
+    if (cropPreview) {
+      this.drawQuadOutline(cropPreview.fullSourceQuad, "crop-extent-outline");
+    }
+    this.drawQuadOutline(activeLayer.cornerQuad, "layer-outline");
     if (this.toolState.getTool() !== "move") {
       this.drawTransformHandles(activeLayer.cornerQuad);
     }
   }
 
   /**
-   * Dims everything outside the crop box, outlines it and draws its handles.
-   * @param cropRect - Crop box in document pixels.
+   * Outlines a quad on the overlay.
+   * @param quad - Corners in document pixels.
+   * @param className - CSS class that styles the line.
    */
-  private drawCanvasCropBox(cropRect: Rect): void {
-    const { width, height } = this.getViewportSize();
-    const topLeft = documentToScreen(this.view, { x: cropRect.x, y: cropRect.y });
-    const bottomRight = documentToScreen(this.view, { x: cropRect.x + cropRect.width, y: cropRect.y + cropRect.height });
-    const shade = window.document.createElementNS(SVG_NAMESPACE, "path");
-    // Outer viewport rectangle with the crop box cut out (even-odd fill).
-    shade.setAttribute(
-      "d",
-      `M0 0H${width}V${height}H0Z M${topLeft.x} ${topLeft.y}H${bottomRight.x}V${bottomRight.y}H${topLeft.x}Z`,
-    );
-    shade.setAttribute("class", "crop-shade");
-    const outline = window.document.createElementNS(SVG_NAMESPACE, "rect");
-    outline.setAttribute("x", String(topLeft.x + 0.5));
-    outline.setAttribute("y", String(topLeft.y + 0.5));
-    outline.setAttribute("width", String(Math.max(0, bottomRight.x - topLeft.x)));
-    outline.setAttribute("height", String(Math.max(0, bottomRight.y - topLeft.y)));
-    outline.setAttribute("class", "layer-outline");
-    this.elements.overlay.append(shade, outline);
-    this.drawTransformHandles(createQuadFromRect(cropRect));
+  private drawQuadOutline(quad: Quad, className: string): void {
+    const outline = window.document.createElementNS(SVG_NAMESPACE, "polygon");
+    const screenCorners = quad.map((corner) => documentToScreen(this.view, corner));
+    outline.setAttribute("points", screenCorners.map((corner) => `${corner.x + 0.5},${corner.y + 0.5}`).join(" "));
+    outline.setAttribute("class", className);
+    this.elements.overlay.appendChild(outline);
   }
 
   /** Draws the eight square handles of the transform box. */
@@ -280,9 +271,6 @@ export class ViewportController {
       if (finishedGesture?.pointerId === event.pointerId) {
         this.activeGesture = null;
         container.releasePointerCapture(event.pointerId);
-        if (finishedGesture.kind === "canvas-crop") {
-          this.settleCanvasCropBox(finishedGesture);
-        }
       }
     };
     container.addEventListener("pointerup", finishGesture);
@@ -364,30 +352,10 @@ export class ViewportController {
   }
 
   /**
-   * Crop tool press.
-   * Canvas target: a handle resizes the box, inside moves it, outside starts a new box.
-   * Layer target: a handle of the active layer crops it; elsewhere selects a layer.
+   * Crop tool press: a handle of the active layer crops it; elsewhere selects
+   * a layer. (The canvas is cropped from the Canvas Size dialog instead.)
    */
   private handleCropPointerDown(event: PointerEvent, screenPoint: Point, documentPoint: Point): void {
-    const pendingCanvasCrop = this.toolState.getPendingCanvasCrop();
-    if (this.toolState.getCropTarget() === "canvas" && pendingCanvasCrop) {
-      const cropQuad = createQuadFromRect(pendingCanvasCrop);
-      const grabbedHandle = findHandleAtScreenPoint(cropQuad, this.view, screenPoint);
-      const pressedInside = !grabbedHandle && isPointInsideQuad(cropQuad, documentPoint);
-      const startRect = grabbedHandle || pressedInside ? pendingCanvasCrop : { x: documentPoint.x, y: documentPoint.y, width: 0, height: 0 };
-      // A new box is drawn by dragging its bottom-right corner from the press point.
-      const handle: TransformHandle | null = grabbedHandle ?? (pressedInside ? null : { kind: "corner", index: 2 });
-      this.activeGesture = {
-        kind: "canvas-crop",
-        pointerId: event.pointerId,
-        handle,
-        startRect,
-        dragStart: documentPoint,
-        previousRect: pendingCanvasCrop,
-      };
-      this.elements.container.setPointerCapture(event.pointerId);
-      return;
-    }
     const document = this.store.getDocument();
     const activeLayer = findLayerById(document, document.activeLayerId);
     const grabbedHandle = activeLayer?.visible ? findHandleAtScreenPoint(activeLayer.cornerQuad, this.view, screenPoint) : null;
@@ -410,38 +378,14 @@ export class ViewportController {
     });
   }
 
-  /**
-   * Snaps the crop box to whole pixels when a drag ends. A click that did not
-   * drag out a box (smaller than 2px) keeps the previous box.
-   */
-  private settleCanvasCropBox(gesture: Extract<PointerGesture, { kind: "canvas-crop" }>): void {
-    const finalRect = this.toolState.getPendingCanvasCrop();
-    if (!finalRect) {
-      return;
+  /** Continues a layer crop drag; every step merges into one undo step. */
+  private continueLayerCropGesture(gesture: Extract<PointerGesture, { kind: "layer-crop" }>, pointer: Point): void {
+    const cropResult = cropLayerFromHandle(gesture.startLayer, gesture.handle, pointer);
+    if (cropResult) {
+      this.store.applyChange((document) => applyLayerCrop(document, gesture.layerId, cropResult), {
+        coalesceKey: gesture.coalesceKey,
+      });
     }
-    const isTooSmall = Math.abs(finalRect.width) < 2 || Math.abs(finalRect.height) < 2;
-    this.toolState.setPendingCanvasCrop(isTooSmall ? gesture.previousRect : roundCanvasRect(finalRect));
-  }
-
-  /** Continues a canvas or layer crop drag. */
-  private continueCropGesture(gesture: Extract<PointerGesture, { kind: "canvas-crop" | "layer-crop" }>, pointer: Point): void {
-    if (gesture.kind === "layer-crop") {
-      const cropResult = cropLayerFromHandle(gesture.startLayer, gesture.handle, pointer);
-      if (cropResult) {
-        this.store.applyChange((document) => applyLayerCrop(document, gesture.layerId, cropResult), {
-          coalesceKey: gesture.coalesceKey,
-        });
-      }
-      return;
-    }
-    const nextRect = gesture.handle
-      ? resizeCanvasCropRect(gesture.startRect, gesture.handle, pointer)
-      : {
-          ...gesture.startRect,
-          x: gesture.startRect.x + pointer.x - gesture.dragStart.x,
-          y: gesture.startRect.y + pointer.y - gesture.dragStart.y,
-        };
-    this.toolState.setPendingCanvasCrop(nextRect);
   }
 
   /** Begins dragging a layer by whole pixels. */
@@ -470,8 +414,8 @@ export class ViewportController {
     if (gesture.pointerId !== event.pointerId) {
       return;
     }
-    if (gesture.kind === "canvas-crop" || gesture.kind === "layer-crop") {
-      this.continueCropGesture(gesture, screenToDocument(this.view, screenPoint));
+    if (gesture.kind === "layer-crop") {
+      this.continueLayerCropGesture(gesture, screenToDocument(this.view, screenPoint));
       return;
     }
     if (gesture.kind === "transform") {
@@ -553,7 +497,7 @@ export class ViewportController {
   /** Tracks the Space key for Space+drag panning. */
   private attachKeyboardPanHandlers(): void {
     window.addEventListener("keydown", (event) => {
-      if (event.code === "Space" && !isTextEntryTarget(event.target)) {
+      if (event.code === "Space" && !isKeyboardOwnedByControl(event.target)) {
         this.isSpaceHeld = true;
         event.preventDefault();
       }
@@ -606,11 +550,17 @@ export class ViewportController {
 }
 
 /**
+ * Global shortcuts and Space-panning must not steal keys from a text field or
+ * from anything inside a dialog (where Space/Enter press buttons).
  * @param target - Event target.
- * @returns True when keyboard input belongs to a text field.
+ * @returns True when keyboard input belongs to a text field or a dialog.
  */
-export function isTextEntryTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+export function isKeyboardOwnedByControl(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const isTextField = target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+  return isTextField || target.closest("dialog") !== null;
 }
 
 /**

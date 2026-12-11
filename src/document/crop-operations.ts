@@ -2,7 +2,7 @@
  * Pure crop operations for the canvas and for individual layers.
  *
  * Both are non-destructive: no pixels are deleted.
- * - Canvas crop changes the document bounds and shifts every layer, so pixels
+ * - Canvas crop (Canvas Size dialog) changes the document bounds and shifts every layer, so pixels
  *   outside the new bounds still exist and reappear if the canvas grows again.
  * - Layer crop narrows the layer's `sourceCrop` (the part of the source image
  *   it shows) and moves its quad to match. Dragging back out restores pixels,
@@ -66,24 +66,88 @@ export function roundCanvasRect(cropRect: Rect): Rect {
   };
 }
 
+/** Where existing content stays when the canvas size changes (0 = left/top, 0.5 = centre, 1 = right/bottom). */
+export interface CanvasAnchor {
+  readonly horizontal: 0 | 0.5 | 1;
+  readonly vertical: 0 | 0.5 | 1;
+}
+
 /**
- * Moves one edge or corner of a canvas crop rectangle to the pointer.
- * @param startRect - Rectangle when the drag began.
- * @param handle - Corner (0 TL, 1 TR, 2 BR, 3 BL) or edge (0 top, 1 right, 2 bottom, 3 left).
- * @param pointer - Pointer in document pixels.
- * @returns The adjusted rectangle (may be flipped; normalise with roundCanvasRect).
+ * Computes the crop rectangle that gives the canvas a new pixel size,
+ * keeping content pinned to the anchor (like Photoshop's Canvas Size).
+ * Shrinking crops; growing adds transparent space.
+ * @param document - Current document.
+ * @param newWidth - Target width in pixels.
+ * @param newHeight - Target height in pixels.
+ * @param anchor - Which part of the current canvas stays fixed.
+ * @returns Rectangle in current document pixels, ready for cropCanvasToRect.
  */
-export function resizeCanvasCropRect(startRect: Rect, handle: TransformHandle, pointer: Point): Rect {
-  let left = startRect.x;
-  let top = startRect.y;
-  let right = startRect.x + startRect.width;
-  let bottom = startRect.y + startRect.height;
-  const { movesLeft, movesRight, movesTop, movesBottom } = getMovedEdges(handle);
-  if (movesLeft) left = pointer.x;
-  if (movesRight) right = pointer.x;
-  if (movesTop) top = pointer.y;
-  if (movesBottom) bottom = pointer.y;
-  return { x: left, y: top, width: right - left, height: bottom - top };
+export function computeCanvasRectForSize(document: ImageDocument, newWidth: number, newHeight: number, anchor: CanvasAnchor): Rect {
+  const width = clampCanvasEdge(Math.round(newWidth));
+  const height = clampCanvasEdge(Math.round(newHeight));
+  return {
+    x: Math.round((document.widthPx - width) * anchor.horizontal),
+    y: Math.round((document.heightPx - height) * anchor.vertical),
+    width,
+    height,
+  };
+}
+
+/**
+ * Keeps the canvas aspect ratio when one dimension is edited with "linked" on.
+ * @param editedValue - The value the user typed.
+ * @param editedReference - The current canvas size along the edited axis.
+ * @param otherReference - The current canvas size along the other axis.
+ * @returns The other dimension, rounded, at least 1.
+ */
+export function computeLinkedDimension(editedValue: number, editedReference: number, otherReference: number): number {
+  if (editedReference <= 0 || !Number.isFinite(editedValue)) {
+    return otherReference;
+  }
+  return clampCanvasEdge(Math.round((editedValue * otherReference) / editedReference));
+}
+
+/**
+ * The region that can contain visible pixels: the union of all visible
+ * layers' outlines, rounded outward to whole pixels. Used to limit the
+ * "crop to visible content" scan, which may reach beyond the canvas.
+ * @param document - Document to inspect.
+ * @returns Search region, or null when no layer is visible.
+ */
+export function computeVisibleLayersRegion(document: ImageDocument): Rect | null {
+  const visibleLayers = document.layers.filter((layer) => layer.visible && layer.opacity > 0);
+  if (visibleLayers.length === 0) {
+    return null;
+  }
+  const allCorners = visibleLayers.flatMap((layer) => [...layer.cornerQuad]);
+  const left = Math.floor(Math.min(...allCorners.map((corner) => corner.x)));
+  const top = Math.floor(Math.min(...allCorners.map((corner) => corner.y)));
+  const right = Math.ceil(Math.max(...allCorners.map((corner) => corner.x)));
+  const bottom = Math.ceil(Math.max(...allCorners.map((corner) => corner.y)));
+  return { x: left, y: top, width: clampCanvasEdge(right - left), height: clampCanvasEdge(bottom - top) };
+}
+
+/**
+ * Where a layer's full, uncropped source image sits on the canvas. Used to
+ * preview the cropped-away parts while cropping.
+ * @param layer - Layer to inspect.
+ * @returns Quad of the full source, or null if the layer quad is degenerate.
+ */
+export function computeFullSourceQuad(layer: ImageLayer): Quad | null {
+  const unitToDocument = computeUnitSquareToQuadMatrix(layer.cornerQuad);
+  if (!unitToDocument) {
+    return null;
+  }
+  const crop = layer.sourceCrop;
+  const toDocument = (sourceX: number, sourceY: number): Point | null =>
+    applyMatrixToPoint(unitToDocument, { x: (sourceX - crop.x) / crop.width, y: (sourceY - crop.y) / crop.height });
+  const corners = [
+    toDocument(0, 0),
+    toDocument(layer.sourceWidth, 0),
+    toDocument(layer.sourceWidth, layer.sourceHeight),
+    toDocument(0, layer.sourceHeight),
+  ];
+  return corners.some((corner) => corner === null) ? null : (corners as unknown as Quad);
 }
 
 /** New crop and placement for a layer. */
