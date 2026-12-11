@@ -15,7 +15,7 @@ button:hover { background: #474747; }
 button:disabled { opacity: 0.4; cursor: default; }
 .toolbar { display: flex; gap: 6px; padding: 6px; background: var(--panel-bg); border-bottom: 1px solid var(--border); }
 .toolbar-spacer { flex: 1; }
-.workspace { display: grid; grid-template-columns: 1fr 240px; min-height: 0; }
+.workspace { display: grid; grid-template-columns: 1fr 280px; min-height: 0; }
 .viewport { position: relative; overflow: hidden; background: #151515; touch-action: none; }
 /* The canvas fills the viewport; the checkerboard is drawn by the renderer only inside the document bounds. */
 #render-canvas, .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -24,8 +24,9 @@ button:disabled { opacity: 0.4; cursor: default; }
 .drop-hint { position: absolute; inset: 0; display: grid; place-items: center; color: #777; pointer-events: none; font-size: 15px; }
 .drop-hint[hidden] { display: none; }
 .viewport.drag-over { outline: 2px dashed var(--accent); outline-offset: -4px; }
-.layer-panel { display: flex; flex-direction: column; background: var(--panel-bg); border-left: 1px solid var(--border); min-height: 0; }
-.layer-panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; margin: 0; padding: 8px; border-bottom: 1px solid var(--border); }
+.side-panels { display: grid; grid-template-rows: minmax(160px, 1fr) minmax(160px, 1.3fr); background: var(--panel-bg); border-left: 1px solid var(--border); min-height: 0; }
+.layer-panel { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--border); }
+.layer-panel h2, .asset-panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; margin: 0; padding: 8px; border-bottom: 1px solid var(--border); }
 .layer-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
 .layer-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; }
 .layer-item.active { background: #34486b; }
@@ -41,3 +42,15 @@ button:disabled { opacity: 0.4; cursor: default; }
 .transform-options { display: flex; gap: 4px; padding-left: 8px; border-left: 1px solid var(--border); }
 .transform-options[hidden] { display: none; }
 .overlay .transform-handle { fill: #fff; stroke: var(--accent); stroke-width: 1; }
+.asset-panel { display: flex; flex-direction: column; min-height: 0; }
+.asset-header { display: grid; grid-template-columns: auto 1fr; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--border); }
+.asset-folder-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #aaa; font-size: 12px; }
+.asset-vector-size { grid-column: 1 / -1; font-size: 12px; color: #aaa; }
+.asset-vector-size input { width: 70px; }
+.asset-groups { overflow-y: auto; flex: 1; padding: 4px 8px; }
+.asset-group summary { cursor: pointer; padding: 4px 0; font-size: 12px; color: #bbb; }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 4px; padding-bottom: 6px; }
+.asset-thumbnail { display: grid; justify-items: center; gap: 2px; padding: 4px; background: #333; }
+.asset-thumbnail canvas { width: 64px; height: 64px; }
+.asset-thumbnail span { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #aaa; }
+.asset-thumbnail canvas.thumbnail-failed { background: repeating-linear-gradient(45deg, #522, #522 4px, #333 4px, #333 8px); }

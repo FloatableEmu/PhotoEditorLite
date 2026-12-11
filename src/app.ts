@@ -18,6 +18,9 @@ import { confirmDestructiveAction } from "./platform/confirm-dialog";
 import { WebGLRenderer } from "./render/webgl-renderer";
 import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
 import { StatusBar } from "./ui/status-bar";
+import { AssetPanel, type AssetPanelElements } from "./ui/asset-panel";
+import { createAssetLibrarySource, type AssetEntry } from "./platform/asset-library-source";
+import type { Point } from "./document/geometry";
 import { ToolState, type ToolKind, type TransformMode } from "./ui/tool-state";
 import { ViewportController, isTextEntryTarget, type ViewportElements } from "./ui/viewport-controller";
 
@@ -26,6 +29,7 @@ export interface AppElements {
   readonly toolbar: HTMLElement;
   readonly viewport: ViewportElements;
   readonly layerPanel: LayerPanelElements;
+  readonly assetPanel: AssetPanelElements;
   readonly statusBar: HTMLElement;
 }
 
@@ -38,6 +42,7 @@ export class PhotoshopLiteApp {
   private readonly viewport: ViewportController;
   private readonly layerPanel: LayerPanel;
   private readonly statusBar: StatusBar;
+  private readonly assetPanel: AssetPanel;
   private readonly toolState = new ToolState();
   private pixelSourceSequence = 0;
   private importBatchSequence = 0;
@@ -58,6 +63,16 @@ export class PhotoshopLiteApp {
     this.viewport = new ViewportController(elements.viewport, this.store, this.renderer, this.toolState, (droppedFiles) =>
       this.enqueueImport(() => readBrowserFiles(droppedFiles)),
     );
+
+    this.assetPanel = new AssetPanel(elements.assetPanel, createAssetLibrarySource(), this.renderer.maxTextureSize, (entry) =>
+      void this.importAsset(entry, null),
+    );
+    this.viewport.setAssetDropHandler((assetIndex, dropPoint) => {
+      const entry = this.assetPanel.getAssetByIndex(assetIndex);
+      if (entry) {
+        void this.importAsset(entry, dropPoint);
+      }
+    });
 
     this.store.subscribe((document) => this.handleDocumentChanged(document));
     this.viewport.onViewChanged(() => this.refreshStatus());
@@ -150,12 +165,22 @@ export class PhotoshopLiteApp {
   }
 
   /**
-   * Queues an import so concurrent requests (dialog + drop) run in order.
-   * @param obtainFiles - Produces the files to import.
+   * Adds a library asset as a new layer.
+   * @param entry - Asset to add.
+   * @param placementCentre - Where to centre it (drop point), or null for the canvas centre.
    */
-  private enqueueImport(obtainFiles: () => Promise<PickedFile[]>): Promise<void> {
+  importAsset(entry: AssetEntry, placementCentre: Point | null): Promise<void> {
+    return this.enqueueImport(async () => [{ name: entry.fileName, bytes: await entry.readBytes() }], placementCentre);
+  }
+
+  /**
+   * Queues an import so concurrent requests (dialog, drops, assets) run in order.
+   * @param obtainFiles - Produces the files to import.
+   * @param placementCentre - Where to centre new layers, or null for the canvas centre.
+   */
+  private enqueueImport(obtainFiles: () => Promise<PickedFile[]>, placementCentre: Point | null = null): Promise<void> {
     this.importQueue = this.importQueue
-      .then(async () => this.importFiles(await obtainFiles()))
+      .then(async () => this.importFiles(await obtainFiles(), placementCentre))
       .catch((error: unknown) => this.statusBar.showMessage(`Import failed: ${describeError(error)}`, "error"));
     return this.importQueue;
   }
@@ -165,7 +190,7 @@ export class PhotoshopLiteApp {
    * and skipped; the rest still import.
    * @param pickedFiles - Files to import.
    */
-  private async importFiles(pickedFiles: readonly PickedFile[]): Promise<void> {
+  private async importFiles(pickedFiles: readonly PickedFile[], placementCentre: Point | null): Promise<void> {
     // The whole batch (canvas resize + every new layer) is one undo step.
     this.importBatchSequence += 1;
     const importCoalesceKey = `import-${this.importBatchSequence}`;
@@ -174,7 +199,7 @@ export class PhotoshopLiteApp {
     let importedCount = 0;
     for (const pickedFile of pickedFiles) {
       try {
-        const wasDownscaled = await this.importSingleFile(pickedFile, importCoalesceKey);
+        const wasDownscaled = await this.importSingleFile(pickedFile, importCoalesceKey, placementCentre);
         importedCount += 1;
         if (wasDownscaled) {
           downscaledNames.push(getFileStem(pickedFile.name));
@@ -191,8 +216,10 @@ export class PhotoshopLiteApp {
    * The first image in an empty document sets the canvas size.
    * @returns True when the image had to be downscaled to fit the GPU.
    */
-  private async importSingleFile(pickedFile: PickedFile, coalesceKey: string): Promise<boolean> {
-    const decoded = await decodeImageBytes(pickedFile.bytes, pickedFile.name, this.renderer.maxTextureSize);
+  private async importSingleFile(pickedFile: PickedFile, coalesceKey: string, placementCentre: Point | null): Promise<boolean> {
+    const decoded = await decodeImageBytes(pickedFile.bytes, pickedFile.name, this.renderer.maxTextureSize, {
+      vectorLongestSidePx: this.assetPanel.getVectorLongestSidePx(),
+    });
     const { bitmap } = decoded;
     // Capture the size now: ImageBitmap.close() resets width/height to 0.
     const sourceWidth = bitmap.width;
@@ -210,14 +237,18 @@ export class PhotoshopLiteApp {
       bitmap.close();
     }
     const document = this.store.getDocument();
+    // The first layer defines the canvas, so it always fills it exactly.
+    const useDropPoint = placementCentre !== null && !isFirstLayer;
+    const placementX = useDropPoint ? placementCentre.x : document.widthPx / 2;
+    const placementY = useDropPoint ? placementCentre.y : document.heightPx / 2;
     const layer = createImageLayer({
       name: getFileStem(pickedFile.name),
       pixelSourceId,
       sourceWidth,
       sourceHeight,
-      // Centre on the canvas, snapped to whole pixels so it stays crisp.
-      positionX: Math.round((document.widthPx - sourceWidth) / 2),
-      positionY: Math.round((document.heightPx - sourceHeight) / 2),
+      // Centre on the drop point (or the canvas centre), snapped to whole pixels so it stays crisp.
+      positionX: Math.round(placementX - sourceWidth / 2),
+      positionY: Math.round(placementY - sourceHeight / 2),
     });
     this.store.applyChange((currentDocument) => addLayerOnTop(currentDocument, layer), { coalesceKey });
     if (isFirstLayer) {

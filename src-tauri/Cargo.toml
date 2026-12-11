@@ -17,6 +17,7 @@ tauri-build = { version = "2.8", features = [] }
 tauri = { version = "2.13", features = [] }
 tauri-plugin-dialog = "2.9"
 tauri-plugin-fs = "2.8"
+tauri-plugin-persisted-scope = "2.5"
 
 [profile.release]
 # Smaller binary: the app has no hot Rust paths, image work happens on the GPU.
