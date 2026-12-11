@@ -6,7 +6,7 @@
  */
 import { createQuadFromRect, isPointInsideQuad, translateQuad, type Point, type Quad } from "./geometry";
 import { computeQuadCentroid } from "./transform-math";
-import type { ImageDocument, ImageLayer, LayerId } from "./document-model";
+import type { ImageDocument, ImageLayer, LayerId, PixelSourceId } from "./document-model";
 
 /**
  * Replaces one layer by applying an updater to it.
@@ -37,6 +37,38 @@ function updateLayer(
  */
 export function addLayerOnTop(document: ImageDocument, layer: ImageLayer): ImageDocument {
   return { ...document, layers: [...document.layers, layer], activeLayerId: layer.id };
+}
+
+/**
+ * Inserts a layer directly above another one and makes it active. If the
+ * reference layer is missing, the new layer goes on top.
+ * @param document - Source document.
+ * @param layer - Layer to insert.
+ * @param referenceLayerId - Layer the new one should sit above.
+ * @returns Updated document.
+ */
+export function insertLayerAbove(document: ImageDocument, layer: ImageLayer, referenceLayerId: LayerId): ImageDocument {
+  const referenceIndex = document.layers.findIndex((existingLayer) => existingLayer.id === referenceLayerId);
+  if (referenceIndex < 0) {
+    return addLayerOnTop(document, layer);
+  }
+  const updatedLayers = document.layers.slice();
+  // Layers are stored bottom to top, so "above" is the next index.
+  updatedLayers.splice(referenceIndex + 1, 0, layer);
+  return { ...document, layers: updatedLayers, activeLayerId: layer.id };
+}
+
+/**
+ * Points a layer at different pixels of the same size (a destructive edit
+ * such as a fill). The old pixel source stays alive while undo history
+ * still references it.
+ * @param document - Source document.
+ * @param layerId - Layer to update.
+ * @param pixelSourceId - Replacement pixels; must match the layer's source size.
+ * @returns Updated document.
+ */
+export function replaceLayerPixelSource(document: ImageDocument, layerId: LayerId, pixelSourceId: PixelSourceId): ImageDocument {
+  return updateLayer(document, layerId, (layer) => ({ ...layer, pixelSourceId }));
 }
 
 /**

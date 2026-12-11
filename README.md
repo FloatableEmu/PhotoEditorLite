@@ -14,7 +14,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Undo/redo (50 steps; a drag or slider move is one step) | Done |
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Done (see "Using the Crop tool") |
-| Paint bucket fill | Planned |
+| Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
 | JPG export (default background #FFFFFF) and SVG export | Planned |
@@ -56,9 +56,13 @@ npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
 
 `npm run dev` runs the same UI in a normal browser. When it runs there, file import uses a file picker and export downloads the file.
 
+## Tool bar
+
+The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**). The selected tool's options appear in the bar under the top toolbar.
+
 ## Using the Crop tool
 
-Press **C**, or click **Crop**.
+Press **C**, or click the crop icon in the tool bar on the left.
 
 - **Layer.** Drag the active layer's handles to trim that layer. While the Crop tool is active, the parts of the layer that the crop hides are shown faded, with a dashed outline around the full image, so you can see what you are cutting away. Cropping follows the layer's rotation, skew and perspective, and snaps to whole source pixels. Click another layer to crop that one instead.
 - **Canvas.** Click **Canvas Size…** in the options bar. The dialog offers two choices:
@@ -68,6 +72,21 @@ Press **C**, or click **Crop**.
   **Apply** (or Enter) applies; **Cancel** (or Esc) leaves the canvas unchanged.
 
 Both kinds of crop are **non-destructive**. A canvas crop only moves the canvas edges, so pixels outside the canvas still exist. A layer crop can be dragged back out to bring back pixels, all the way to the full original image. Every crop is a single undo step.
+
+## Using the Paint Bucket
+
+Press **G**, or click the paint bucket icon in the tool bar on the left. Select a layer first, then click inside it.
+
+- The fill only **compares colours on the selected layer** and only **changes the selected layer**. Other layers never affect where it spreads, and clicking never changes the selection.
+- **Colour** is the fill colour (opaque).
+- **Tolerance** (0–255, default 32) is how far each channel (red, green, blue, alpha) may differ from the clicked pixel and still be filled. 0 fills only the exact colour. All fully transparent pixels count as the same colour.
+- **Contiguous** on fills only the connected area you clicked. Off fills every matching pixel in the layer.
+- **Edge blend** (0–255, default 0) is a colour margin just past the tolerance. Pixels inside the margin are only **partly** filled: the part of the pixel that looks like the clicked colour is swapped for the fill colour, and the rest (the outline) stays. For line art on a transparent background, the fill goes *behind* the soft edge, which removes the see-through halo. Colour distance counts transparency, so a faint edge pixel is "close" to a transparent one. **For anti-aliased line art, use 255**. Smaller values only blend the faintest edge pixels. With Contiguous on, the blend spreads out from the fill across an edge towards the outline's core and stops there, so it cannot leak through.
+- **Feather** (0–250 px, default 0) softens the fill's edge. The fill fades out over roughly that many pixels on each side of the edge, measured in the layer's own pixels. Where the fill reaches the layer's edge, it stays solid. With "fills on a new layer" on, the soft edge becomes the new layer's transparency.
+- The fill stays inside the layer's crop and follows its transform, so it works on rotated or distorted layers.
+- **Settings… → "Paint Bucket fills on a new layer"** decides what a fill changes. Off (the default) paints the layer's own pixels. On puts the fill on a new layer named "*layer* fill" right above, lined up pixel for pixel, and leaves the original untouched. The setting is remembered.
+
+Every fill is one undo step.
 
 ## Assets panel
 
@@ -80,7 +99,7 @@ The app imports SVG, but not `.ai` or `.eps`. Convert those files once, for exam
 
 ## Using the Transform tool
 
-Press **T**, or click **Transform**, to put handles on the active layer. Every drag is a single undo step, and transforms are non-destructive: **Reset** restores the original size and orientation without any loss.
+Press **T**, or click the transform icon in the tool bar on the left, to put handles on the active layer. Every drag is a single undo step, and transforms are non-destructive: **Reset** restores the original size and orientation without any loss.
 
 | Mode | Drag a corner | Drag an edge | Drag outside the box | Drag inside |
 |---|---|---|---|---|
@@ -89,7 +108,7 @@ Press **T**, or click **Transform**, to put handles on the active layer. Every d
 | **Skew** | Resize | Slide the edge (skew) | Rotate | Move |
 | **Distort** | Move the corner freely (perspective) | Move the edge freely | Rotate | Move |
 
-A distort that would fold the image over itself is refused, so the layer stays where it was until the shape is valid again. Press **V** to go back to the Move tool.
+A distort that would fold the image over itself is refused, so the layer stays where it was until the shape is valid again. Press **M** (or **V**) to go back to the Move tool.
 
 ## Tests
 
@@ -138,4 +157,5 @@ The design rests on these invariants:
 
 - **WebGL context loss.** If the GPU driver resets, layer textures are lost and you have to re-import. Recovering automatically would mean keeping CPU copies, which would double memory use.
 - **Downscaling images.** Images are sampled bilinearly with no mipmaps, so zooming far out of a large image can shimmer. Export at 1:1 is not affected.
+- **Paint Bucket memory.** A fill that paints the layer's own pixels makes a new copy of that layer's image, so undo can bring the old one back. Until those steps drop out of the 50-step history, each fill on a large image adds width × height × 4 bytes. For example, a 4000 × 3000 image adds about 48 MB per fill. The status bar shows the total.
 - **Hit testing.** Clicking selects a layer by its outline, not by its visible pixels.

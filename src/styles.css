@@ -15,7 +15,13 @@ button:hover { background: #474747; }
 button:disabled { opacity: 0.4; cursor: default; }
 .toolbar { display: flex; gap: 6px; padding: 6px; background: var(--panel-bg); border-bottom: 1px solid var(--border); }
 .toolbar-spacer { flex: 1; }
-.workspace { display: grid; grid-template-columns: 1fr 280px; min-height: 0; }
+.workspace { display: grid; grid-template-columns: 44px 1fr 280px; min-height: 0; }
+.tool-bar { display: flex; flex-direction: column; gap: 4px; padding: 6px 5px; background: var(--panel-bg); border-right: 1px solid var(--border); }
+.tool-bar button { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
+.tool-bar button.selected { background: #34486b; border-color: var(--accent); }
+.tool-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tool-icon .tool-icon-fill { fill: var(--panel-bg); }
+#fill-feather, #fill-edge-blend { width: 52px; }
 .viewport { position: relative; overflow: hidden; background: #151515; touch-action: none; }
 /* The canvas fills the viewport; the checkerboard is drawn by the renderer only inside the document bounds. */
 #render-canvas, .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -37,12 +43,14 @@ button:disabled { opacity: 0.4; cursor: default; }
 .layer-buttons { display: flex; gap: 4px; }
 .status-bar { padding: 4px 8px; background: var(--panel-bg); border-top: 1px solid var(--border); font-size: 12px; color: #aaa; display: flex; gap: 16px; }
 .status-bar .warning { color: #f0a030; }
-.toolbar-separator { width: 1px; background: var(--border); margin: 0 4px; }
 .toolbar button.selected, .options-bar button.selected { background: #34486b; border-color: var(--accent); }
 .options-bar { display: flex; gap: 4px; align-items: center; min-height: 34px; padding: 3px 6px; background: #262626; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; }
 .options-hint { color: #999; font-size: 12px; }
 .options-hint[hidden], .tool-options[hidden] { display: none; }
-.tool-options { display: flex; gap: 4px; }
+.tool-options { display: flex; gap: 4px; align-items: center; }
+.tool-options label { display: flex; gap: 4px; align-items: center; margin-right: 8px; }
+#fill-tolerance { width: 56px; }
+#fill-color { width: 32px; height: 22px; padding: 0; border: 1px solid var(--border); background: none; }
 .overlay .transform-handle { fill: #fff; stroke: var(--accent); stroke-width: 1; }
 .asset-panel { display: flex; flex-direction: column; min-height: 0; }
 .asset-header { display: grid; grid-template-columns: auto 1fr; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--border); }
@@ -57,9 +65,9 @@ button:disabled { opacity: 0.4; cursor: default; }
 .asset-thumbnail span { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #aaa; }
 .asset-thumbnail canvas.thumbnail-failed { background: repeating-linear-gradient(45deg, #522, #522 4px, #333 4px, #333 8px); }
 .overlay .crop-extent-outline { fill: none; stroke: #bbb; stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
-.canvas-size-dialog { background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; min-width: 340px; }
-.canvas-size-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
-.canvas-size-dialog h2 { font-size: 14px; margin: 0 0 8px; }
+.app-dialog { background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; min-width: 340px; }
+.app-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.app-dialog h2 { font-size: 14px; margin: 0 0 8px; }
 .dialog-note { color: #999; font-size: 12px; margin: 2px 0 8px; }
 .dialog-indent { margin-left: 22px; }
 .dialog-choice { display: flex; gap: 6px; align-items: center; margin-top: 6px; }

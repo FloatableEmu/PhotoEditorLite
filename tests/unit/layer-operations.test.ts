@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { createEmptyDocument, createImageLayer, type ImageDocument } from "../../src/document/document-model";
 import {
   addLayerOnTop,
+  insertLayerAbove,
   findTopmostLayerAtPoint,
   moveLayerInStack,
   removeLayer,
+  replaceLayerPixelSource,
   setLayerOpacity,
   setLayerVisibility,
   translateLayer,
@@ -70,5 +72,28 @@ describe("layer operations", () => {
     const middleMoved = translateLayer(topHidden, document.layers[1]!.id, 200, 0);
     expect(findTopmostLayerAtPoint(middleMoved, { x: 50, y: 50 })?.name).toBe("bottom");
     expect(findTopmostLayerAtPoint(middleMoved, { x: 450, y: 450 })).toBeUndefined();
+  });
+});
+
+describe("fill support operations", () => {
+  const makeNamedLayer = (name: string) =>
+    createImageLayer({ name, pixelSourceId: `${name}-pixels`, sourceWidth: 4, sourceHeight: 4, positionX: 0, positionY: 0 });
+
+  it("inserts a layer directly above the reference layer and activates it", () => {
+    const bottom = makeNamedLayer("bottom");
+    const top = makeNamedLayer("top");
+    const document = addLayerOnTop(addLayerOnTop(createEmptyDocument(10, 10), bottom), top);
+    const fillLayer = makeNamedLayer("fill");
+    const updated = insertLayerAbove(document, fillLayer, bottom.id);
+    expect(updated.layers.map((layer) => layer.name)).toEqual(["bottom", "fill", "top"]);
+    expect(updated.activeLayerId).toBe(fillLayer.id);
+  });
+
+  it("swaps a layer's pixels without touching anything else", () => {
+    const layer = makeNamedLayer("photo");
+    const document = addLayerOnTop(createEmptyDocument(10, 10), layer);
+    const updated = replaceLayerPixelSource(document, layer.id, "filled-pixels");
+    expect(updated.layers[0]).toEqual({ ...layer, pixelSourceId: "filled-pixels" });
+    expect(document.layers[0]!.pixelSourceId).toBe("photo-pixels");
   });
 });
