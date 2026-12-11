@@ -13,7 +13,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | PNG import and export with exact alpha | Done, verified byte-exact by an e2e test |
 | Undo/redo (50 steps; a drag or slider move is one step) | Done |
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
-| Crop: canvas and per layer | Planned. The model already has `sourceCrop` |
+| Crop: canvas and per layer | Done (see "Using the Crop tool") |
 | Paint bucket fill | Planned |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
@@ -55,6 +55,19 @@ npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
 | `Port 1420 is already in use` | Another dev server is still running. Close it, or end the leftover `node` process. |
 
 `npm run dev` runs the same UI in a normal browser. When it runs there, file import uses a file picker and export downloads the file.
+
+## Using the Crop tool
+
+Press **C**, or click **Crop**.
+
+- **Layer.** Drag the active layer's handles to trim that layer. While the Crop tool is active, the parts of the layer that the crop hides are shown faded, with a dashed outline around the full image, so you can see what you are cutting away. Cropping follows the layer's rotation, skew and perspective, and snaps to whole source pixels. Click another layer to crop that one instead.
+- **Canvas.** Click **Canvas Size…** in the options bar. The dialog offers two choices:
+  - **Crop to visible content** trims the canvas to the outermost non-transparent pixels of all visible layers. The dialog shows the size you will get. Layers that hang past the canvas edge count too, so the canvas can grow to include them.
+  - **Pixel size** sets an exact width and height. With **Linked** on, changing one value changes the other to keep the current canvas proportions. The **Anchor** grid picks which part of the canvas stays put (centre by default). A size larger than the canvas adds transparent space.
+
+  **Apply** (or Enter) applies; **Cancel** (or Esc) leaves the canvas unchanged.
+
+Both kinds of crop are **non-destructive**. A canvas crop only moves the canvas edges, so pixels outside the canvas still exist. A layer crop can be dragged back out to bring back pixels, all the way to the full original image. Every crop is a single undo step.
 
 ## Assets panel
 

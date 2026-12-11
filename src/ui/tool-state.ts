@@ -2,8 +2,7 @@
  * Which tool is active and how the Transform tool behaves. Kept separate from
  * the document because switching tools is not an edit and is never undone.
  */
-
-export type ToolKind = "move" | "transform";
+export type ToolKind = "move" | "transform" | "crop";
 
 /**
  * Transform modes, mirroring Photoshop's Edit > Transform submenu.
@@ -32,6 +31,7 @@ export class ToolState {
   }
 
   /**
+   * Activates a tool.
    * @param tool - Tool to activate.
    */
   setTool(tool: ToolKind): void {

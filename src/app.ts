@@ -22,15 +22,20 @@ import { AssetPanel, type AssetPanelElements } from "./ui/asset-panel";
 import { createAssetLibrarySource, type AssetEntry } from "./platform/asset-library-source";
 import type { Point } from "./document/geometry";
 import { ToolState, type ToolKind, type TransformMode } from "./ui/tool-state";
-import { ViewportController, isTextEntryTarget, type ViewportElements } from "./ui/viewport-controller";
+import { computeVisibleLayersRegion, cropCanvasToRect } from "./document/crop-operations";
+import { CanvasSizeDialog } from "./ui/canvas-size-dialog";
+import { ViewportController, isKeyboardOwnedByControl, type ViewportElements } from "./ui/viewport-controller";
 
 /** All DOM elements the app needs. */
 export interface AppElements {
   readonly toolbar: HTMLElement;
+  /** Row under the toolbar holding the active tool's options. */
+  readonly optionsBar: HTMLElement;
   readonly viewport: ViewportElements;
   readonly layerPanel: LayerPanelElements;
   readonly assetPanel: AssetPanelElements;
   readonly statusBar: HTMLElement;
+  readonly canvasSizeDialog: HTMLDialogElement;
 }
 
 const PNG_FILE_TYPE = { label: "PNG image", extension: "png", mimeType: "image/png" } as const;
@@ -44,6 +49,7 @@ export class PhotoshopLiteApp {
   private readonly statusBar: StatusBar;
   private readonly assetPanel: AssetPanel;
   private readonly toolState = new ToolState();
+  private readonly canvasSizeDialog: CanvasSizeDialog;
   private pixelSourceSequence = 0;
   private importBatchSequence = 0;
   private readonly undoButton: HTMLButtonElement | null;
@@ -79,8 +85,10 @@ export class PhotoshopLiteApp {
     this.undoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]');
     this.redoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="redo"]');
     this.attachToolbarHandlers(elements.toolbar);
-    this.toolState.subscribe(() => this.syncToolButtons(elements.toolbar));
-    this.syncToolButtons(elements.toolbar);
+    this.attachToolbarHandlers(elements.optionsBar);
+    this.canvasSizeDialog = new CanvasSizeDialog(elements.canvasSizeDialog);
+    this.toolState.subscribe(() => this.syncToolButtons(elements.toolbar, elements.optionsBar));
+    this.syncToolButtons(elements.toolbar, elements.optionsBar);
     this.attachKeyboardShortcuts();
 
     this.viewport.zoomToFit();
@@ -101,19 +109,44 @@ export class PhotoshopLiteApp {
   }
 
   /**
-   * Highlights the active tool and mode, and shows the transform options
-   * only while the Transform tool is active.
+   * Opens the Canvas Size dialog and applies its result as one undo step.
+   * "Crop to visible content" looks at every visible layer, including parts
+   * that hang past the current canvas edge.
    */
-  private syncToolButtons(toolbar: HTMLElement): void {
+  private async openCanvasSizeDialog(): Promise<void> {
+    const document = this.store.getDocument();
+    const searchRegion = computeVisibleLayersRegion(document);
+    const visibleBounds = searchRegion ? this.renderer.findVisibleContentBounds(document, searchRegion) : null;
+    const cropRect = await this.canvasSizeDialog.open(document, visibleBounds);
+    if (!cropRect) {
+      return;
+    }
+    this.store.applyChange((currentDocument) => cropCanvasToRect(currentDocument, cropRect));
+    this.viewport.zoomToFit();
+  }
+
+  /**
+   * Highlights the active tool and mode, and shows each tool's
+   * options only while that tool is active.
+   */
+  private syncToolButtons(toolbar: HTMLElement, optionsBar: HTMLElement): void {
     const activeTool = this.toolState.getTool();
     const activeMode = this.toolState.getTransformMode();
+    const optionsHint = optionsBar.querySelector<HTMLElement>("#options-hint");
+    if (optionsHint) {
+      optionsHint.hidden = activeTool !== "move";
+    }
+    const cropOptions = optionsBar.querySelector<HTMLElement>("#crop-options");
+    if (cropOptions) {
+      cropOptions.hidden = activeTool !== "crop";
+    }
     for (const toolButton of toolbar.querySelectorAll<HTMLElement>("[data-tool]")) {
       toolButton.classList.toggle("selected", toolButton.dataset.tool === activeTool);
     }
-    for (const modeButton of toolbar.querySelectorAll<HTMLElement>("[data-transform-mode]")) {
+    for (const modeButton of optionsBar.querySelectorAll<HTMLElement>("[data-transform-mode]")) {
       modeButton.classList.toggle("selected", modeButton.dataset.transformMode === activeMode);
     }
-    const transformOptions = toolbar.querySelector<HTMLElement>("#transform-options");
+    const transformOptions = optionsBar.querySelector<HTMLElement>("#transform-options");
     if (transformOptions) {
       transformOptions.hidden = activeTool !== "transform";
     }
@@ -303,7 +336,7 @@ export class PhotoshopLiteApp {
     return encodePngRgba8(document.widthPx, document.heightPx, straightPixels);
   }
 
-  /** Connects toolbar buttons (by data-action) to commands. */
+  /** Connects buttons in a bar (by data-action, data-tool, data-transform-mode) to commands. */
   private attachToolbarHandlers(toolbar: HTMLElement): void {
     const actions: Record<string, () => void> = {
       "new-document": () => void this.startNewDocument(),
@@ -314,6 +347,7 @@ export class PhotoshopLiteApp {
       undo: () => this.store.undo(),
       redo: () => this.store.redo(),
       "reset-transform": () => this.resetActiveLayerTransform(),
+      "open-canvas-size": () => void this.openCanvasSizeDialog(),
     };
     toolbar.addEventListener("click", (event) => {
       const clickedElement = event.target as HTMLElement;
@@ -333,10 +367,10 @@ export class PhotoshopLiteApp {
     });
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, V (move), T or Ctrl+T (transform). */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, V (move), T or Ctrl+T (transform), C (crop). */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
-      if (isTextEntryTarget(event.target)) {
+      if (isKeyboardOwnedByControl(event.target)) {
         return;
       }
       const shortcutKey = `${event.ctrlKey || event.metaKey ? "Ctrl+" : ""}${event.key.toLowerCase()}`;
@@ -351,6 +385,7 @@ export class PhotoshopLiteApp {
         delete: () => this.layerPanel.deleteActiveLayer(),
         v: () => this.toolState.setTool("move"),
         t: () => this.toolState.setTool("transform"),
+        c: () => this.toolState.setTool("crop"),
         "Ctrl+t": () => this.toolState.setTool("transform"),
       };
       const shortcut = shortcuts[shortcutKey];

@@ -6,7 +6,7 @@
  * textures and the CPU copy is released by the caller, so each image costs
  * width * height * 4 bytes of (GPU) memory once.
  */
-import { computeUnitSquareToQuadMatrix, createQuadFromRect, type Matrix3 } from "../document/geometry";
+import { computeUnitSquareToQuadMatrix, createQuadFromRect, type Matrix3, type Quad, type Rect } from "../document/geometry";
 import type { ImageDocument, ImageLayer, PixelSourceId } from "../document/document-model";
 import { CHECKERBOARD_FRAGMENT_SHADER, LAYER_FRAGMENT_SHADER, LAYER_VERTEX_SHADER } from "./shaders";
 import { convertPremultipliedFloatToStraightBytes, unpremultiplyBytesInPlace } from "./pixel-conversion";
@@ -24,6 +24,16 @@ type DocumentToClip = readonly [number, number, number, number];
 
 /** Render target precision used for export. */
 export type ExportPrecision = "float32" | "float16" | "byte";
+
+/** Opacity multiplier for the cropped-away parts shown while cropping a layer. */
+const CROP_PREVIEW_OPACITY = 0.3;
+
+/** Viewport-only hint: show the whole source of one layer faintly behind its crop. */
+export interface LayerCropPreview {
+  readonly layerId: string;
+  /** Where the full, uncropped source image would sit, in document pixels. */
+  readonly fullSourceQuad: Quad;
+}
 
 /** Edge length of the square tiles used for export rendering. */
 const EXPORT_TILE_SIZE = 1024;
@@ -164,8 +174,14 @@ export class WebGLRenderer {
    * @param document - Document to draw.
    * @param view - View transform in CSS pixels.
    * @param devicePixelRatio - CSS to device pixel ratio.
+   * @param cropPreview - While cropping a layer, shows its cropped-away parts faintly.
    */
-  renderViewport(document: ImageDocument, view: ViewTransform, devicePixelRatio: number): void {
+  renderViewport(
+    document: ImageDocument,
+    view: ViewTransform,
+    devicePixelRatio: number,
+    cropPreview: LayerCropPreview | null = null,
+  ): void {
     if (this.contextLost) {
       return;
     }
@@ -185,7 +201,7 @@ export class WebGLRenderer {
       1 - (2 * view.offsetY * devicePixelRatio) / deviceHeight,
     ];
     this.drawCheckerboard(document, documentToClip, 8 * devicePixelRatio);
-    this.drawLayers(document, documentToClip);
+    this.drawLayers(document, documentToClip, cropPreview);
   }
 
   /**
@@ -196,41 +212,98 @@ export class WebGLRenderer {
    * @returns width * height * 4 bytes.
    */
   renderDocumentToStraightRgba(document: ImageDocument): Uint8Array {
+    const { widthPx, heightPx } = document;
+    const outputPixels = new Uint8Array(widthPx * heightPx * 4);
+    const isFloatTarget = this.exportPrecision !== "byte";
+    const tileFloatBuffer = isFloatTarget ? new Float32Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4) : null;
+    const tileByteBuffer = isFloatTarget ? null : new Uint8Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4);
+    this.renderRegionInTiles(document, { x: 0, y: 0, width: widthPx, height: heightPx }, (tile) => {
+      this.copyTileIntoOutput(
+        { tileX: tile.x, tileY: tile.y, tileWidth: tile.width, tileHeight: tile.height, documentWidth: widthPx },
+        outputPixels,
+        tileFloatBuffer,
+        tileByteBuffer,
+      );
+    });
+    return outputPixels;
+  }
+
+  /**
+   * Finds the bounding box of every non-transparent rendered pixel inside a
+   * search region, which may extend beyond the canvas. Used by "crop to
+   * visible content". Only alpha is inspected; nothing is kept in memory
+   * beyond one tile.
+   * @param document - Document to render.
+   * @param searchRegion - Region in document pixels (whole numbers).
+   * @returns Tight bounds in document pixels, or null when everything is transparent.
+   */
+  findVisibleContentBounds(document: ImageDocument, searchRegion: Rect): Rect | null {
+    const gl = this.gl;
+    const isFloatTarget = this.exportPrecision !== "byte";
+    const tileFloatBuffer = isFloatTarget ? new Float32Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4) : null;
+    const tileByteBuffer = isFloatTarget ? null : new Uint8Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4);
+    // Half of one 8-bit step: anything that would export with alpha >= 1 counts.
+    const alphaThreshold = 0.5 / 255;
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+
+    this.renderRegionInTiles(document, searchRegion, (tile) => {
+      const pixelCount = tile.width * tile.height;
+      if (tileFloatBuffer) {
+        gl.readPixels(0, 0, tile.width, tile.height, gl.RGBA, gl.FLOAT, tileFloatBuffer);
+      } else {
+        gl.readPixels(0, 0, tile.width, tile.height, gl.RGBA, gl.UNSIGNED_BYTE, tileByteBuffer!);
+      }
+      for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
+        const alpha = tileFloatBuffer ? tileFloatBuffer[pixelIndex * 4 + 3]! : tileByteBuffer![pixelIndex * 4 + 3]! / 255;
+        if (alpha < alphaThreshold) {
+          continue;
+        }
+        const pixelX = tile.x + (pixelIndex % tile.width);
+        const pixelY = tile.y + Math.floor(pixelIndex / tile.width);
+        minX = Math.min(minX, pixelX);
+        minY = Math.min(minY, pixelY);
+        maxX = Math.max(maxX, pixelX);
+        maxY = Math.max(maxY, pixelY);
+      }
+    });
+    return Number.isFinite(minX) ? { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 } : null;
+  }
+
+  /**
+   * Renders a document region tile by tile into an off-screen target and
+   * calls back after each tile, while that tile is still bound for readPixels.
+   * GL row 0 (bottom) maps to the tile's top document row, so readPixels
+   * returns rows already in top-to-bottom document order.
+   * @param document - Document to render (transparent background).
+   * @param region - Region in document pixels (whole numbers).
+   * @param onTileRendered - Receives the tile's document position and size.
+   */
+  private renderRegionInTiles(document: ImageDocument, region: Rect, onTileRendered: (tile: Rect) => void): void {
     if (this.contextLost) {
       throw new Error("The graphics context was lost. Please restart the app and re-import your images.");
     }
     const gl = this.gl;
-    const { widthPx, heightPx } = document;
-    const outputPixels = new Uint8Array(widthPx * heightPx * 4);
     const tileTarget = this.createExportTileTarget();
-    const isFloatTarget = this.exportPrecision !== "byte";
-    const tileFloatBuffer = isFloatTarget ? new Float32Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4) : null;
-    const tileByteBuffer = isFloatTarget ? null : new Uint8Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4);
-
     try {
       gl.bindFramebuffer(gl.FRAMEBUFFER, tileTarget.framebuffer);
-      for (let tileY = 0; tileY < heightPx; tileY += EXPORT_TILE_SIZE) {
-        for (let tileX = 0; tileX < widthPx; tileX += EXPORT_TILE_SIZE) {
-          const tileWidth = Math.min(EXPORT_TILE_SIZE, widthPx - tileX);
-          const tileHeight = Math.min(EXPORT_TILE_SIZE, heightPx - tileY);
+      for (let tileY = region.y; tileY < region.y + region.height; tileY += EXPORT_TILE_SIZE) {
+        for (let tileX = region.x; tileX < region.x + region.width; tileX += EXPORT_TILE_SIZE) {
+          const tileWidth = Math.min(EXPORT_TILE_SIZE, region.x + region.width - tileX);
+          const tileHeight = Math.min(EXPORT_TILE_SIZE, region.y + region.height - tileY);
           gl.viewport(0, 0, tileWidth, tileHeight);
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT);
-          // No Y flip: GL row 0 (bottom) maps to document row tileY, so
-          // readPixels returns rows already in top-to-bottom document order.
           const documentToClip: DocumentToClip = [
             2 / tileWidth,
             2 / tileHeight,
             -1 - (2 * tileX) / tileWidth,
             -1 - (2 * tileY) / tileHeight,
           ];
-          this.drawLayers(document, documentToClip);
-          this.copyTileIntoOutput(
-            { tileX, tileY, tileWidth, tileHeight, documentWidth: widthPx },
-            outputPixels,
-            tileFloatBuffer,
-            tileByteBuffer,
-          );
+          this.drawLayers(document, documentToClip, null);
+          onTileRendered({ x: tileX, y: tileY, width: tileWidth, height: tileHeight });
         }
       }
     } finally {
@@ -238,7 +311,6 @@ export class WebGLRenderer {
       gl.deleteFramebuffer(tileTarget.framebuffer);
       gl.deleteTexture(tileTarget.texture);
     }
-    return outputPixels;
   }
 
   /**
@@ -274,8 +346,9 @@ export class WebGLRenderer {
    * Draws every visible layer, bottom to top, with premultiplied blending.
    * @param document - Document to draw.
    * @param documentToClip - Affine document -> clip mapping.
+   * @param cropPreview - Ghost of a layer's full source, drawn just under that layer (viewport only).
    */
-  private drawLayers(document: ImageDocument, documentToClip: DocumentToClip): void {
+  private drawLayers(document: ImageDocument, documentToClip: DocumentToClip, cropPreview: LayerCropPreview | null): void {
     const gl = this.gl;
     gl.useProgram(this.layerProgram);
     gl.bindVertexArray(this.unitSquareVertexArray);
@@ -286,6 +359,15 @@ export class WebGLRenderer {
     gl.activeTexture(gl.TEXTURE0);
 
     for (const layer of document.layers) {
+      if (cropPreview && layer.id === cropPreview.layerId) {
+        // The whole source image, faint, in the layer's own stack position.
+        this.drawSingleLayer({
+          ...layer,
+          cornerQuad: cropPreview.fullSourceQuad,
+          sourceCrop: { x: 0, y: 0, width: layer.sourceWidth, height: layer.sourceHeight },
+          opacity: layer.opacity * CROP_PREVIEW_OPACITY,
+        });
+      }
       this.drawSingleLayer(layer);
     }
     gl.bindVertexArray(null);

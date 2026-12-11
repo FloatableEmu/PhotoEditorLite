@@ -5,11 +5,13 @@
  * no CPU or GPU time.
  */
 import type { Point, Quad } from "../document/geometry";
+import type { ImageLayer } from "../document/document-model";
+import { applyLayerCrop, computeFullSourceQuad, cropLayerFromHandle } from "../document/crop-operations";
 import { getHandlePosition, listTransformHandles, type TransformHandle } from "../document/transform-math";
 import type { DocumentStore } from "../document/document-store";
 import { findLayerById } from "../document/document-model";
 import { findTopmostLayerAtPoint, setActiveLayer, setLayerQuad, translateLayer } from "../document/layer-operations";
-import type { WebGLRenderer } from "../render/webgl-renderer";
+import type { LayerCropPreview, WebGLRenderer } from "../render/webgl-renderer";
 import {
   computeCenteredView,
   computeFitView,
@@ -24,6 +26,7 @@ import {
   chooseCursorForTarget,
   classifyTransformPress,
   computeTransformedQuad,
+  findHandleAtScreenPoint,
   type TransformAction,
   type TransformModifiers,
 } from "./transform-interaction";
@@ -54,6 +57,15 @@ type PointerGesture =
       readonly startDocument: Point;
       appliedDeltaX: number;
       appliedDeltaY: number;
+    }
+  | {
+      readonly kind: "layer-crop";
+      readonly pointerId: number;
+      readonly layerId: string;
+      /** Merges every step of this drag into one undo step. */
+      readonly coalesceKey: string;
+      readonly startLayer: ImageLayer;
+      readonly handle: TransformHandle;
     }
   | {
       readonly kind: "transform";
@@ -143,12 +155,34 @@ export class ViewportController {
   /** Draws the canvas and updates the overlay immediately. */
   private renderNow(): void {
     const document = this.store.getDocument();
-    this.renderer.renderViewport(document, this.view, window.devicePixelRatio || 1);
+    this.renderer.renderViewport(document, this.view, window.devicePixelRatio || 1, this.computeCropPreview());
     this.updateSelectionOutline();
     this.elements.dropHint.hidden = document.layers.length > 0;
   }
 
-  /** Draws the active layer's outline in screen space on the SVG overlay. */
+  /**
+   * With the Crop tool, the active layer's cropped-away pixels are drawn as a
+   * faint ghost so the user sees what the crop handles hide.
+   * @returns The ghost to draw, or null when there is nothing to preview.
+   */
+  private computeCropPreview(): LayerCropPreview | null {
+    if (this.toolState.getTool() !== "crop") {
+      return null;
+    }
+    const document = this.store.getDocument();
+    const activeLayer = findLayerById(document, document.activeLayerId);
+    if (!activeLayer || !activeLayer.visible) {
+      return null;
+    }
+    const fullSourceQuad = computeFullSourceQuad(activeLayer);
+    return fullSourceQuad ? { layerId: activeLayer.id, fullSourceQuad } : null;
+  }
+
+  /**
+   * Redraws the SVG overlay: the active layer's outline, with handles for the
+   * Transform and Crop tools. With Crop, the full (uncropped) extent of the
+   * layer is also outlined with a dashed line.
+   */
   private updateSelectionOutline(): void {
     const overlay = this.elements.overlay;
     const document = this.store.getDocument();
@@ -157,14 +191,27 @@ export class ViewportController {
     if (!activeLayer || !activeLayer.visible) {
       return;
     }
-    const outline = window.document.createElementNS(SVG_NAMESPACE, "polygon");
-    const screenCorners = activeLayer.cornerQuad.map((corner) => documentToScreen(this.view, corner));
-    outline.setAttribute("points", screenCorners.map((corner) => `${corner.x + 0.5},${corner.y + 0.5}`).join(" "));
-    outline.setAttribute("class", "layer-outline");
-    overlay.appendChild(outline);
-    if (this.toolState.getTool() === "transform") {
+    const cropPreview = this.computeCropPreview();
+    if (cropPreview) {
+      this.drawQuadOutline(cropPreview.fullSourceQuad, "crop-extent-outline");
+    }
+    this.drawQuadOutline(activeLayer.cornerQuad, "layer-outline");
+    if (this.toolState.getTool() !== "move") {
       this.drawTransformHandles(activeLayer.cornerQuad);
     }
+  }
+
+  /**
+   * Outlines a quad on the overlay.
+   * @param quad - Corners in document pixels.
+   * @param className - CSS class that styles the line.
+   */
+  private drawQuadOutline(quad: Quad, className: string): void {
+    const outline = window.document.createElementNS(SVG_NAMESPACE, "polygon");
+    const screenCorners = quad.map((corner) => documentToScreen(this.view, corner));
+    outline.setAttribute("points", screenCorners.map((corner) => `${corner.x + 0.5},${corner.y + 0.5}`).join(" "));
+    outline.setAttribute("class", className);
+    this.elements.overlay.appendChild(outline);
   }
 
   /** Draws the eight square handles of the transform box. */
@@ -220,7 +267,8 @@ export class ViewportController {
     container.addEventListener("pointerdown", (event) => this.handlePointerDown(event));
     container.addEventListener("pointermove", (event) => this.handlePointerMove(event));
     const finishGesture = (event: PointerEvent): void => {
-      if (this.activeGesture?.pointerId === event.pointerId) {
+      const finishedGesture = this.activeGesture;
+      if (finishedGesture?.pointerId === event.pointerId) {
         this.activeGesture = null;
         container.releasePointerCapture(event.pointerId);
       }
@@ -247,6 +295,10 @@ export class ViewportController {
     }
     const documentPoint = screenToDocument(this.view, screenPoint);
     if (this.toolState.getTool() === "transform" && this.tryStartTransformGesture(event, screenPoint, documentPoint)) {
+      return;
+    }
+    if (this.toolState.getTool() === "crop") {
+      this.handleCropPointerDown(event, screenPoint, documentPoint);
       return;
     }
     const hitLayer = findTopmostLayerAtPoint(this.store.getDocument(), documentPoint);
@@ -299,6 +351,43 @@ export class ViewportController {
     return true;
   }
 
+  /**
+   * Crop tool press: a handle of the active layer crops it; elsewhere selects
+   * a layer. (The canvas is cropped from the Canvas Size dialog instead.)
+   */
+  private handleCropPointerDown(event: PointerEvent, screenPoint: Point, documentPoint: Point): void {
+    const document = this.store.getDocument();
+    const activeLayer = findLayerById(document, document.activeLayerId);
+    const grabbedHandle = activeLayer?.visible ? findHandleAtScreenPoint(activeLayer.cornerQuad, this.view, screenPoint) : null;
+    if (activeLayer && grabbedHandle) {
+      this.gestureSequence += 1;
+      this.activeGesture = {
+        kind: "layer-crop",
+        pointerId: event.pointerId,
+        layerId: activeLayer.id,
+        coalesceKey: `layer-crop-${this.gestureSequence}`,
+        startLayer: activeLayer,
+        handle: grabbedHandle,
+      };
+      this.elements.container.setPointerCapture(event.pointerId);
+      return;
+    }
+    const hitLayer = findTopmostLayerAtPoint(document, documentPoint);
+    this.store.applyChange((currentDocument) => setActiveLayer(currentDocument, hitLayer ? hitLayer.id : null), {
+      recordHistory: false,
+    });
+  }
+
+  /** Continues a layer crop drag; every step merges into one undo step. */
+  private continueLayerCropGesture(gesture: Extract<PointerGesture, { kind: "layer-crop" }>, pointer: Point): void {
+    const cropResult = cropLayerFromHandle(gesture.startLayer, gesture.handle, pointer);
+    if (cropResult) {
+      this.store.applyChange((document) => applyLayerCrop(document, gesture.layerId, cropResult), {
+        coalesceKey: gesture.coalesceKey,
+      });
+    }
+  }
+
   /** Begins dragging a layer by whole pixels. */
   private startMoveGesture(pointerId: number, layerId: string, documentPoint: Point): void {
     this.gestureSequence += 1;
@@ -323,6 +412,10 @@ export class ViewportController {
       return;
     }
     if (gesture.pointerId !== event.pointerId) {
+      return;
+    }
+    if (gesture.kind === "layer-crop") {
+      this.continueLayerCropGesture(gesture, screenToDocument(this.view, screenPoint));
       return;
     }
     if (gesture.kind === "transform") {
@@ -364,11 +457,15 @@ export class ViewportController {
     });
   }
 
-  /** Shows what a press would do under the cursor while the Transform tool is active. */
+  /** Shows what a press would do under the cursor for the Transform and Crop tools. */
   private updateHoverCursor(screenPoint: Point): void {
     const container = this.elements.container;
     const document = this.store.getDocument();
     const activeLayer = findLayerById(document, document.activeLayerId);
+    if (this.toolState.getTool() === "crop") {
+      container.style.cursor = "crosshair";
+      return;
+    }
     if (this.toolState.getTool() !== "transform" || !activeLayer || !activeLayer.visible) {
       container.style.cursor = "default";
       return;
@@ -400,7 +497,7 @@ export class ViewportController {
   /** Tracks the Space key for Space+drag panning. */
   private attachKeyboardPanHandlers(): void {
     window.addEventListener("keydown", (event) => {
-      if (event.code === "Space" && !isTextEntryTarget(event.target)) {
+      if (event.code === "Space" && !isKeyboardOwnedByControl(event.target)) {
         this.isSpaceHeld = true;
         event.preventDefault();
       }
@@ -453,11 +550,17 @@ export class ViewportController {
 }
 
 /**
+ * Global shortcuts and Space-panning must not steal keys from a text field or
+ * from anything inside a dialog (where Space/Enter press buttons).
  * @param target - Event target.
- * @returns True when keyboard input belongs to a text field.
+ * @returns True when keyboard input belongs to a text field or a dialog.
  */
-export function isTextEntryTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+export function isKeyboardOwnedByControl(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const isTextField = target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+  return isTextField || target.closest("dialog") !== null;
 }
 
 /**

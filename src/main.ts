@@ -31,6 +31,7 @@ function startApp(): void {
   try {
     new PhotoshopLiteApp({
       toolbar,
+      optionsBar: requireElement<HTMLElement>("options-bar"),
       viewport: {
         container: requireElement<HTMLElement>("viewport"),
         canvas: requireElement<HTMLCanvasElement>("render-canvas"),
@@ -51,6 +52,7 @@ function startApp(): void {
         vectorSizeInput: requireElement<HTMLInputElement>("asset-vector-size"),
       },
       statusBar: requireElement<HTMLElement>("status-bar"),
+      canvasSizeDialog: requireElement<HTMLDialogElement>("canvas-size-dialog"),
     });
   } catch (error) {
     const dropHint = requireElement<HTMLElement>("drop-hint");
