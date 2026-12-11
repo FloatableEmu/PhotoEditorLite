@@ -17,7 +17,8 @@ import {
   type Quad,
   type Rect,
 } from "./geometry";
-import type { ImageDocument, ImageLayer, LayerId } from "./document-model";
+import { forEachLayerNode, type ImageDocument, type ImageLayer, type LayerId } from "./document-model";
+import { computeLayerBounds, mapAllImageLayers, replaceImageLayer } from "./layer-operations";
 import type { TransformHandle } from "./transform-math";
 
 /** Largest canvas edge the crop tool will create, in pixels. */
@@ -37,15 +38,12 @@ export function cropCanvasToRect(document: ImageDocument, cropRect: Rect): Image
   if (isUnchanged) {
     return document;
   }
-  return {
-    ...document,
-    widthPx: roundedRect.width,
-    heightPx: roundedRect.height,
-    layers: document.layers.map((layer) => ({
-      ...layer,
-      cornerQuad: translateQuad(layer.cornerQuad, -roundedRect.x, -roundedRect.y),
-    })),
-  };
+  // Colour layers have no placement: they always follow the canvas size.
+  const shifted = mapAllImageLayers(document, (layer) => ({
+    ...layer,
+    cornerQuad: translateQuad(layer.cornerQuad, -roundedRect.x, -roundedRect.y),
+  }));
+  return { ...shifted, widthPx: roundedRect.width, heightPx: roundedRect.height };
 }
 
 /**
@@ -115,11 +113,21 @@ export function computeLinkedDimension(editedValue: number, editedReference: num
  * @returns Search region, or null when no layer is visible.
  */
 export function computeVisibleLayersRegion(document: ImageDocument): Rect | null {
-  const visibleLayers = document.layers.filter((layer) => layer.visible && layer.opacity > 0);
-  if (visibleLayers.length === 0) {
+  // Leaves that can show anything: visible with opacity, and so is every group around them.
+  const visibleBounds: Rect[] = [];
+  forEachLayerNode(document.layers, (node, ancestors) => {
+    const isShown = [...ancestors, node].every((member) => member.visible && member.opacity > 0);
+    if (isShown && node.kind !== "group") {
+      visibleBounds.push(computeLayerBounds(document, node)!);
+    }
+  });
+  if (visibleBounds.length === 0) {
     return null;
   }
-  const allCorners = visibleLayers.flatMap((layer) => [...layer.cornerQuad]);
+  const allCorners = visibleBounds.flatMap((bounds) => [
+    { x: bounds.x, y: bounds.y },
+    { x: bounds.x + bounds.width, y: bounds.y + bounds.height },
+  ]);
   const left = Math.floor(Math.min(...allCorners.map((corner) => corner.x)));
   const top = Math.floor(Math.min(...allCorners.map((corner) => corner.y)));
   const right = Math.ceil(Math.max(...allCorners.map((corner) => corner.x)));
@@ -214,13 +222,7 @@ export function cropLayerFromHandle(startLayer: ImageLayer, handle: TransformHan
  * @returns Updated document.
  */
 export function applyLayerCrop(document: ImageDocument, layerId: LayerId, cropResult: LayerCropResult): ImageDocument {
-  const layerIndex = document.layers.findIndex((layer) => layer.id === layerId);
-  if (layerIndex < 0) {
-    return document;
-  }
-  const updatedLayers = document.layers.slice();
-  updatedLayers[layerIndex] = { ...document.layers[layerIndex]!, ...cropResult };
-  return { ...document, layers: updatedLayers };
+  return replaceImageLayer(document, layerId, (layer) => ({ ...layer, ...cropResult }));
 }
 
 /**

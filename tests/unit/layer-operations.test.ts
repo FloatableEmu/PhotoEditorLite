@@ -11,6 +11,7 @@ import {
   setLayerVisibility,
   translateLayer,
 } from "../../src/document/layer-operations";
+import { asImageLayer } from "./test-helpers";
 
 /** Builds a document with three 100x100 layers stacked at the same spot. */
 function buildThreeLayerDocument(): ImageDocument {
@@ -94,6 +95,6 @@ describe("fill support operations", () => {
     const document = addLayerOnTop(createEmptyDocument(10, 10), layer);
     const updated = replaceLayerPixelSource(document, layer.id, "filled-pixels");
     expect(updated.layers[0]).toEqual({ ...layer, pixelSourceId: "filled-pixels" });
-    expect(document.layers[0]!.pixelSourceId).toBe("photo-pixels");
+    expect(asImageLayer(document.layers[0]).pixelSourceId).toBe("photo-pixels");
   });
 });

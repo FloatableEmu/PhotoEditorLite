@@ -89,3 +89,43 @@ void main() {
   outColor = vec4(color, 1.0);
 }
 `;
+
+/**
+ * Colour layer: a solid colour over its quad (the whole canvas). Output is
+ * premultiplied like every other layer.
+ */
+export const SOLID_COLOR_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+// Straight RGBA, 0..1.
+uniform vec4 uColor;
+uniform float uOpacity;
+out vec4 outColor;
+
+void main() {
+  outColor = vec4(uColor.rgb * uColor.a, uColor.a) * uOpacity;
+}
+`;
+
+/**
+ * Group composite: draws a group's off-screen render (already premultiplied)
+ * over the whole render target, scaled by the group's opacity. The group
+ * target has the same size as the current target, so texel = fragment.
+ */
+export const GROUP_COMPOSITE_VERTEX_SHADER = `#version 300 es
+in vec2 aUnitCorner;
+
+void main() {
+  gl_Position = vec4(aUnitCorner * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+export const GROUP_COMPOSITE_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+uniform highp sampler2D uGroupTexture;
+uniform float uOpacity;
+out vec4 outColor;
+
+void main() {
+  outColor = texelFetch(uGroupTexture, ivec2(gl_FragCoord.xy), 0) * uOpacity;
+}
+`;

@@ -7,8 +7,15 @@
  * width * height * 4 bytes of (GPU) memory once.
  */
 import { computeUnitSquareToQuadMatrix, createQuadFromRect, type Matrix3, type Quad, type Rect } from "../document/geometry";
-import type { ImageDocument, ImageLayer, PixelSourceId } from "../document/document-model";
-import { CHECKERBOARD_FRAGMENT_SHADER, LAYER_FRAGMENT_SHADER, LAYER_VERTEX_SHADER } from "./shaders";
+import type { ColorLayer, GroupLayer, ImageDocument, ImageLayer, LayerNode, PixelSourceId } from "../document/document-model";
+import {
+  CHECKERBOARD_FRAGMENT_SHADER,
+  GROUP_COMPOSITE_FRAGMENT_SHADER,
+  GROUP_COMPOSITE_VERTEX_SHADER,
+  LAYER_FRAGMENT_SHADER,
+  LAYER_VERTEX_SHADER,
+  SOLID_COLOR_FRAGMENT_SHADER,
+} from "./shaders";
 import { convertPremultipliedFloatToStraightBytes, unpremultiplyBytesInPlace } from "./pixel-conversion";
 import type { ViewTransform } from "./view-transform";
 
@@ -50,6 +57,47 @@ interface LayerProgramUniforms {
   readonly opacity: WebGLUniformLocation;
 }
 
+/** Uniform locations for the colour layer program. */
+interface SolidColorProgramUniforms {
+  readonly unitToDocument: WebGLUniformLocation;
+  readonly documentToClip: WebGLUniformLocation;
+  readonly color: WebGLUniformLocation;
+  readonly opacity: WebGLUniformLocation;
+}
+
+/** Uniform locations for the group composite program. */
+interface GroupCompositeProgramUniforms {
+  readonly groupTexture: WebGLUniformLocation;
+  readonly opacity: WebGLUniformLocation;
+}
+
+/** An off-screen colour target (framebuffer + texture). */
+interface RenderTarget {
+  readonly framebuffer: WebGLFramebuffer;
+  readonly texture: WebGLTexture;
+  readonly width: number;
+  readonly height: number;
+  readonly internalFormat: number;
+}
+
+/** Everything a layer-tree draw needs to know about where it is drawing. */
+interface DrawContext {
+  readonly document: ImageDocument;
+  readonly documentToClip: DocumentToClip;
+  readonly cropPreview: LayerCropPreview | null;
+  /** Framebuffer the current level draws into (null = the screen). */
+  readonly framebuffer: WebGLFramebuffer | null;
+  /** Size of that target, which every nested group target matches. */
+  readonly targetWidth: number;
+  readonly targetHeight: number;
+  /** Format for nested group targets (float for export precision). */
+  readonly groupTargetFormat: number;
+  /** Which pool of reusable group targets to use. */
+  readonly groupTargetPool: RenderTarget[];
+  /** Nesting depth of isolated groups; selects the pool entry. */
+  readonly groupDepth: number;
+}
+
 /** Uniform locations for the checkerboard program. */
 interface CheckerboardProgramUniforms {
   readonly unitToDocument: WebGLUniformLocation;
@@ -63,6 +111,12 @@ export class WebGLRenderer {
   private readonly layerUniforms: LayerProgramUniforms;
   private readonly checkerboardProgram: WebGLProgram;
   private readonly checkerboardUniforms: CheckerboardProgramUniforms;
+  private readonly solidColorProgram: WebGLProgram;
+  private readonly solidColorUniforms: SolidColorProgramUniforms;
+  private readonly groupCompositeProgram: WebGLProgram;
+  private readonly groupCompositeUniforms: GroupCompositeProgramUniforms;
+  /** Reusable off-screen targets for groups with opacity below 1, one per nesting depth. */
+  private readonly viewportGroupTargets: RenderTarget[] = [];
   private readonly unitSquareVertexArray: WebGLVertexArrayObject;
   private readonly pixelSources = new Map<PixelSourceId, PixelSourceEntry>();
   private contextLost = false;
@@ -106,6 +160,18 @@ export class WebGLRenderer {
       documentToClip: requireUniform(gl, this.checkerboardProgram, "uDocumentToClip"),
       squareSizePx: requireUniform(gl, this.checkerboardProgram, "uSquareSizePx"),
     };
+    this.solidColorProgram = linkProgram(gl, LAYER_VERTEX_SHADER, SOLID_COLOR_FRAGMENT_SHADER);
+    this.solidColorUniforms = {
+      unitToDocument: requireUniform(gl, this.solidColorProgram, "uUnitToDocument"),
+      documentToClip: requireUniform(gl, this.solidColorProgram, "uDocumentToClip"),
+      color: requireUniform(gl, this.solidColorProgram, "uColor"),
+      opacity: requireUniform(gl, this.solidColorProgram, "uOpacity"),
+    };
+    this.groupCompositeProgram = linkProgram(gl, GROUP_COMPOSITE_VERTEX_SHADER, GROUP_COMPOSITE_FRAGMENT_SHADER);
+    this.groupCompositeUniforms = {
+      groupTexture: requireUniform(gl, this.groupCompositeProgram, "uGroupTexture"),
+      opacity: requireUniform(gl, this.groupCompositeProgram, "uOpacity"),
+    };
     this.unitSquareVertexArray = this.createUnitSquareGeometry();
 
     canvas.addEventListener("webglcontextlost", (event) => {
@@ -143,6 +209,18 @@ export class WebGLRenderer {
   uploadRgbaBytes(sourceId: PixelSourceId, width: number, height: number, rgbaBytes: Uint8Array): void {
     const texture = this.allocateSourceTexture(width, height);
     this.gl.texSubImage2D(this.gl.TEXTURE_2D, 0, 0, 0, width, height, this.gl.RGBA, this.gl.UNSIGNED_BYTE, rgbaBytes);
+    this.pixelSources.set(sourceId, { texture, width, height });
+  }
+
+  /**
+   * Creates a fully transparent pixel source without allocating CPU memory:
+   * WebGL zero-fills new texture storage, and zero is transparent black.
+   * @param sourceId - Id the document will reference.
+   * @param width - Width in pixels.
+   * @param height - Height in pixels.
+   */
+  createTransparentPixelSource(sourceId: PixelSourceId, width: number, height: number): void {
+    const texture = this.allocateSourceTexture(width, height);
     this.pixelSources.set(sourceId, { texture, width, height });
   }
 
@@ -236,7 +314,17 @@ export class WebGLRenderer {
       1 - (2 * view.offsetY * devicePixelRatio) / deviceHeight,
     ];
     this.drawCheckerboard(document, documentToClip, 8 * devicePixelRatio);
-    this.drawLayers(document, documentToClip, cropPreview);
+    this.drawLayers({
+      document,
+      documentToClip,
+      cropPreview,
+      framebuffer: null,
+      targetWidth: deviceWidth,
+      targetHeight: deviceHeight,
+      groupTargetFormat: gl.RGBA8,
+      groupTargetPool: this.viewportGroupTargets,
+      groupDepth: 0,
+    });
   }
 
   /**
@@ -321,7 +409,10 @@ export class WebGLRenderer {
       throw new Error("The graphics context was lost. Please restart the app and re-import your images.");
     }
     const gl = this.gl;
-    const tileTarget = this.createExportTileTarget();
+    const tileFormat = this.getExportTargetFormat();
+    const tileTarget = this.createRenderTarget(EXPORT_TILE_SIZE, EXPORT_TILE_SIZE, tileFormat);
+    // Group targets for export match the tile's precision; freed when the export ends.
+    const exportGroupTargets: RenderTarget[] = [];
     try {
       gl.bindFramebuffer(gl.FRAMEBUFFER, tileTarget.framebuffer);
       for (let tileY = region.y; tileY < region.y + region.height; tileY += EXPORT_TILE_SIZE) {
@@ -337,14 +428,26 @@ export class WebGLRenderer {
             -1 - (2 * tileX) / tileWidth,
             -1 - (2 * tileY) / tileHeight,
           ];
-          this.drawLayers(document, documentToClip, null);
+          this.drawLayers({
+            document,
+            documentToClip,
+            cropPreview: null,
+            framebuffer: tileTarget.framebuffer,
+            targetWidth: tileWidth,
+            targetHeight: tileHeight,
+            groupTargetFormat: tileFormat,
+            groupTargetPool: exportGroupTargets,
+            groupDepth: 0,
+          });
           onTileRendered({ x: tileX, y: tileY, width: tileWidth, height: tileHeight });
         }
       }
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.deleteFramebuffer(tileTarget.framebuffer);
-      gl.deleteTexture(tileTarget.texture);
+      for (const target of [tileTarget, ...exportGroupTargets]) {
+        gl.deleteFramebuffer(target.framebuffer);
+        gl.deleteTexture(target.texture);
+      }
     }
   }
 
@@ -378,47 +481,142 @@ export class WebGLRenderer {
   }
 
   /**
-   * Draws every visible layer, bottom to top, with premultiplied blending.
-   * @param document - Document to draw.
-   * @param documentToClip - Affine document -> clip mapping.
-   * @param cropPreview - Ghost of a layer's full source, drawn just under that layer (viewport only).
+   * Draws the whole layer tree, bottom to top, with premultiplied blending.
+   * @param context - Target, view mapping and group-target pool.
    */
-  private drawLayers(document: ImageDocument, documentToClip: DocumentToClip, cropPreview: LayerCropPreview | null): void {
+  private drawLayers(context: DrawContext): void {
+    this.drawNodes(context.document.layers, context);
+    this.gl.bindVertexArray(null);
+  }
+
+  /**
+   * Draws a list of sibling nodes, bottom to top.
+   * Groups at full opacity are drawn straight through (same result, no extra
+   * memory). Groups below full opacity are drawn into an off-screen target
+   * first and then composited once, so their members do not show through
+   * each other (like Photoshop).
+   */
+  private drawNodes(nodes: readonly LayerNode[], context: DrawContext): void {
+    for (const node of nodes) {
+      if (!node.visible || node.opacity <= 0) {
+        continue;
+      }
+      if (node.kind === "group") {
+        if (node.opacity >= 1) {
+          this.drawNodes(node.children, context);
+        } else {
+          this.drawIsolatedGroup(node, context);
+        }
+        continue;
+      }
+      if (node.kind === "color") {
+        this.drawColorLayer(node, context);
+        continue;
+      }
+      if (context.cropPreview && node.id === context.cropPreview.layerId) {
+        // The whole source image, faint, in the layer's own stack position.
+        this.drawImageLayer(
+          {
+            ...node,
+            cornerQuad: context.cropPreview.fullSourceQuad,
+            sourceCrop: { x: 0, y: 0, width: node.sourceWidth, height: node.sourceHeight },
+            opacity: node.opacity * CROP_PREVIEW_OPACITY,
+          },
+          context,
+        );
+      }
+      this.drawImageLayer(node, context);
+    }
+  }
+
+  /** Renders a group off-screen, then blends it into the current target at the group's opacity. */
+  private drawIsolatedGroup(group: GroupLayer, context: DrawContext): void {
     const gl = this.gl;
+    const groupTarget = this.acquireGroupTarget(context);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, groupTarget.framebuffer);
+    gl.viewport(0, 0, context.targetWidth, context.targetHeight);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.drawNodes(group.children, { ...context, framebuffer: groupTarget.framebuffer, groupDepth: context.groupDepth + 1 });
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, context.framebuffer);
+    gl.viewport(0, 0, context.targetWidth, context.targetHeight);
+    gl.useProgram(this.groupCompositeProgram);
+    gl.bindVertexArray(this.unitSquareVertexArray);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, groupTarget.texture);
+    gl.uniform1i(this.groupCompositeUniforms.groupTexture, 0);
+    gl.uniform1f(this.groupCompositeUniforms.opacity, group.opacity);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  /**
+   * Returns the pooled off-screen target for the current group depth,
+   * (re)creating it when the target size or format changed.
+   */
+  private acquireGroupTarget(context: DrawContext): RenderTarget {
+    const pooled = context.groupTargetPool[context.groupDepth];
+    const fits =
+      pooled &&
+      pooled.width >= context.targetWidth &&
+      pooled.height >= context.targetHeight &&
+      pooled.internalFormat === context.groupTargetFormat &&
+      // The composite shader reads texel = fragment, so the target must match exactly.
+      pooled.width === context.targetWidth &&
+      pooled.height === context.targetHeight;
+    if (pooled && fits) {
+      return pooled;
+    }
+    if (pooled) {
+      this.gl.deleteFramebuffer(pooled.framebuffer);
+      this.gl.deleteTexture(pooled.texture);
+    }
+    const created = this.createRenderTarget(context.targetWidth, context.targetHeight, context.groupTargetFormat);
+    context.groupTargetPool[context.groupDepth] = created;
+    return created;
+  }
+
+  /** Draws a colour layer over the whole canvas. */
+  private drawColorLayer(layer: ColorLayer, context: DrawContext): void {
+    const gl = this.gl;
+    const canvasQuad = createQuadFromRect({ x: 0, y: 0, width: context.document.widthPx, height: context.document.heightPx });
+    const unitToDocument = computeUnitSquareToQuadMatrix(canvasQuad);
+    if (!unitToDocument) {
+      return;
+    }
+    gl.useProgram(this.solidColorProgram);
+    gl.bindVertexArray(this.unitSquareVertexArray);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform4fv(this.solidColorUniforms.documentToClip, context.documentToClip);
+    gl.uniformMatrix3fv(this.solidColorUniforms.unitToDocument, true, toFloat32Matrix(unitToDocument));
+    const { red, green, blue, alpha } = layer.color;
+    gl.uniform4f(this.solidColorUniforms.color, red / 255, green / 255, blue / 255, alpha / 255);
+    gl.uniform1f(this.solidColorUniforms.opacity, layer.opacity);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  /**
+   * Draws one image layer if its geometry is valid.
+   * @param layer - Layer to draw.
+   * @param context - Current draw target and view mapping.
+   */
+  private drawImageLayer(layer: ImageLayer, context: DrawContext): void {
+    const gl = this.gl;
+    const sourceEntry = this.pixelSources.get(layer.pixelSourceId);
+    const unitToDocument = computeUnitSquareToQuadMatrix(layer.cornerQuad);
+    if (!sourceEntry || !unitToDocument) {
+      return;
+    }
     gl.useProgram(this.layerProgram);
     gl.bindVertexArray(this.unitSquareVertexArray);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.uniform4fv(this.layerUniforms.documentToClip, documentToClip);
+    gl.uniform4fv(this.layerUniforms.documentToClip, context.documentToClip);
     gl.uniform1i(this.layerUniforms.sourceTexture, 0);
     gl.activeTexture(gl.TEXTURE0);
-
-    for (const layer of document.layers) {
-      if (cropPreview && layer.id === cropPreview.layerId) {
-        // The whole source image, faint, in the layer's own stack position.
-        this.drawSingleLayer({
-          ...layer,
-          cornerQuad: cropPreview.fullSourceQuad,
-          sourceCrop: { x: 0, y: 0, width: layer.sourceWidth, height: layer.sourceHeight },
-          opacity: layer.opacity * CROP_PREVIEW_OPACITY,
-        });
-      }
-      this.drawSingleLayer(layer);
-    }
-    gl.bindVertexArray(null);
-  }
-
-  /**
-   * Draws one layer if it is visible and its geometry is valid.
-   * @param layer - Layer to draw.
-   */
-  private drawSingleLayer(layer: ImageLayer): void {
-    const gl = this.gl;
-    const sourceEntry = this.pixelSources.get(layer.pixelSourceId);
-    const unitToDocument = computeUnitSquareToQuadMatrix(layer.cornerQuad);
-    if (!layer.visible || layer.opacity <= 0 || !sourceEntry || !unitToDocument) {
-      return;
-    }
     const crop = layer.sourceCrop;
     gl.bindTexture(gl.TEXTURE_2D, sourceEntry.texture);
     gl.uniformMatrix3fv(this.layerUniforms.unitToDocument, true, toFloat32Matrix(unitToDocument));
@@ -474,21 +672,30 @@ export class WebGLRenderer {
     return texture;
   }
 
-  /**
-   * Creates the framebuffer used for one export tile.
-   * @returns Framebuffer and its colour texture.
-   */
-  private createExportTileTarget(): { framebuffer: WebGLFramebuffer; texture: WebGLTexture } {
+  /** @returns The colour format used for export tiles (and their group targets). */
+  private getExportTargetFormat(): number {
     const gl = this.gl;
-    const internalFormat =
-      this.exportPrecision === "float32" ? gl.RGBA32F : this.exportPrecision === "float16" ? gl.RGBA16F : gl.RGBA8;
+    return this.exportPrecision === "float32" ? gl.RGBA32F : this.exportPrecision === "float16" ? gl.RGBA16F : gl.RGBA8;
+  }
+
+  /**
+   * Creates an off-screen colour target.
+   * @param width - Width in pixels.
+   * @param height - Height in pixels.
+   * @param internalFormat - Texture format (RGBA8 or a float format).
+   * @returns Framebuffer, texture and their description.
+   */
+  private createRenderTarget(width: number, height: number, internalFormat: number): RenderTarget {
+    const gl = this.gl;
     const texture = gl.createTexture();
     const framebuffer = gl.createFramebuffer();
     if (!texture || !framebuffer) {
-      throw new Error("Could not allocate the export render target.");
+      throw new Error("Could not allocate an off-screen render target.");
     }
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, EXPORT_TILE_SIZE, EXPORT_TILE_SIZE);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, width, height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
@@ -496,9 +703,9 @@ export class WebGLRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(framebuffer);
       gl.deleteTexture(texture);
-      throw new Error(`Export render target is incomplete (status 0x${status.toString(16)}).`);
+      throw new Error(`Off-screen render target is incomplete (status 0x${status.toString(16)}).`);
     }
-    return { framebuffer, texture };
+    return { framebuffer, texture, width, height, internalFormat };
   }
 
   /**

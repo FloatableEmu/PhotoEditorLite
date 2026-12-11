@@ -12,13 +12,28 @@ import { createQuadFromRect, type Quad, type Rect } from "./geometry";
 export type LayerId = string;
 export type PixelSourceId = string;
 
-/** One image placed on the canvas. */
-export interface ImageLayer {
+/** Straight (non-premultiplied) colour, each channel 0..255. */
+export interface RgbaColor {
+  readonly red: number;
+  readonly green: number;
+  readonly blue: number;
+  readonly alpha: number;
+}
+
+/** What every kind of layer has. */
+interface LayerBase {
   readonly id: LayerId;
   readonly name: string;
   readonly visible: boolean;
   /** 0 (invisible) .. 1 (fully opaque), multiplied with per-pixel alpha. */
   readonly opacity: number;
+  /** Locked layers (or layers inside a locked group) cannot be moved, transformed, cropped, filled or deleted. */
+  readonly locked: boolean;
+}
+
+/** One image placed on the canvas. */
+export interface ImageLayer extends LayerBase {
+  readonly kind: "image";
   /** Which decoded image this layer displays. */
   readonly pixelSourceId: PixelSourceId;
   /** Full size of the referenced source image, in source pixels. */
@@ -30,12 +45,31 @@ export interface ImageLayer {
   readonly cornerQuad: Quad;
 }
 
+/** A live solid colour that always covers the whole canvas, whatever its size. */
+export interface ColorLayer extends LayerBase {
+  readonly kind: "color";
+  readonly color: RgbaColor;
+}
+
+/**
+ * A group of layers that acts as one: moved and transformed together, shown
+ * and hidden together, and drawn as one image when its opacity is below 1.
+ */
+export interface GroupLayer extends LayerBase {
+  readonly kind: "group";
+  /** Index 0 is the bottom of the group; groups may contain groups. */
+  readonly children: readonly LayerNode[];
+}
+
+/** Any entry in the layer stack. */
+export type LayerNode = ImageLayer | ColorLayer | GroupLayer;
+
 /** The whole editable composition. */
 export interface ImageDocument {
   readonly widthPx: number;
   readonly heightPx: number;
-  /** Index 0 is the bottom of the stack; the last entry is drawn on top. */
-  readonly layers: readonly ImageLayer[];
+  /** Top level of the layer tree. Index 0 is the bottom of the stack; the last entry is drawn on top. */
+  readonly layers: readonly LayerNode[];
   readonly activeLayerId: LayerId | null;
 }
 
@@ -83,10 +117,12 @@ export interface ImageLayerInput {
  */
 export function createImageLayer(input: ImageLayerInput): ImageLayer {
   return {
+    kind: "image",
     id: generateLayerId(),
     name: input.name,
     visible: true,
     opacity: 1,
+    locked: false,
     pixelSourceId: input.pixelSourceId,
     sourceWidth: input.sourceWidth,
     sourceHeight: input.sourceHeight,
@@ -101,13 +137,71 @@ export function createImageLayer(input: ImageLayerInput): ImageLayer {
 }
 
 /**
- * Looks up a layer by id.
+ * Creates a visible colour layer.
+ * @param name - Layer name.
+ * @param color - Fill colour.
+ * @returns The new layer.
+ */
+export function createColorLayer(name: string, color: RgbaColor): ColorLayer {
+  return { kind: "color", id: generateLayerId(), name, visible: true, opacity: 1, locked: false, color };
+}
+
+/**
+ * Creates a visible group.
+ * @param name - Group name.
+ * @param children - Members, bottom to top.
+ * @returns The new group.
+ */
+export function createGroupLayer(name: string, children: readonly LayerNode[]): GroupLayer {
+  return { kind: "group", id: generateLayerId(), name, visible: true, opacity: 1, locked: false, children };
+}
+
+/**
+ * Calls back for every node in the tree, depth first, bottom to top within
+ * each level, parents before their children.
+ * @param nodes - Nodes to walk (e.g. document.layers).
+ * @param visit - Receives each node and its chain of ancestors (outermost first).
+ */
+export function forEachLayerNode(
+  nodes: readonly LayerNode[],
+  visit: (node: LayerNode, ancestors: readonly GroupLayer[]) => void,
+  ancestors: readonly GroupLayer[] = [],
+): void {
+  for (const node of nodes) {
+    visit(node, ancestors);
+    if (node.kind === "group") {
+      forEachLayerNode(node.children, visit, [...ancestors, node]);
+    }
+  }
+}
+
+/**
+ * Looks up a layer (of any kind) anywhere in the tree.
  * @param document - Document to search.
  * @param layerId - Id to find.
  * @returns The layer, or undefined if absent.
  */
-export function findLayerById(document: ImageDocument, layerId: LayerId | null): ImageLayer | undefined {
-  return layerId === null ? undefined : document.layers.find((layer) => layer.id === layerId);
+export function findLayerById(document: ImageDocument, layerId: LayerId | null): LayerNode | undefined {
+  return layerId === null ? undefined : findLayerWithAncestors(document, layerId)?.node;
+}
+
+/**
+ * Looks up a layer and the groups it sits in.
+ * @param document - Document to search.
+ * @param layerId - Id to find.
+ * @returns The layer and its ancestors (outermost first), or undefined if absent.
+ */
+export function findLayerWithAncestors(
+  document: ImageDocument,
+  layerId: LayerId,
+): { node: LayerNode; ancestors: readonly GroupLayer[] } | undefined {
+  let found: { node: LayerNode; ancestors: readonly GroupLayer[] } | undefined;
+  forEachLayerNode(document.layers, (node, ancestors) => {
+    if (!found && node.id === layerId) {
+      found = { node, ancestors };
+    }
+  });
+  return found;
 }
 
 /**
@@ -116,5 +210,11 @@ export function findLayerById(document: ImageDocument, layerId: LayerId | null):
  * @returns Set of referenced pixel source ids.
  */
 export function collectReferencedPixelSources(document: ImageDocument): Set<PixelSourceId> {
-  return new Set(document.layers.map((layer) => layer.pixelSourceId));
+  const referencedSources = new Set<PixelSourceId>();
+  forEachLayerNode(document.layers, (node) => {
+    if (node.kind === "image") {
+      referencedSources.add(node.pixelSourceId);
+    }
+  });
+  return referencedSources;
 }

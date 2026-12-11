@@ -5,12 +5,21 @@
  * no CPU or GPU time.
  */
 import type { Point, Quad } from "../document/geometry";
-import type { ImageLayer } from "../document/document-model";
+import type { ImageDocument, ImageLayer, LayerNode } from "../document/document-model";
 import { applyLayerCrop, computeFullSourceQuad, cropLayerFromHandle } from "../document/crop-operations";
 import { getHandlePosition, listTransformHandles, type TransformHandle } from "../document/transform-math";
 import type { DocumentStore } from "../document/document-store";
 import { findLayerById } from "../document/document-model";
-import { findTopmostLayerAtPoint, setActiveLayer, setLayerQuad, translateLayer } from "../document/layer-operations";
+import {
+  findSelectableLayerAtPoint,
+  findTopmostLayerAtPoint,
+  getLayerTransformQuad,
+  isLayerEffectivelyLocked,
+  isLayerEffectivelyVisible,
+  setActiveLayer,
+  transformLayerFromStart,
+  translateLayer,
+} from "../document/layer-operations";
 import type { LayerCropPreview, WebGLRenderer } from "../render/webgl-renderer";
 import {
   computeCenteredView,
@@ -75,7 +84,11 @@ type PointerGesture =
       readonly coalesceKey: string;
       readonly action: Exclude<TransformAction, "move">;
       readonly handle: TransformHandle | null;
+      /** The layer or group as it was when the drag began; every step maps from it. */
+      readonly startNode: LayerNode;
       readonly startQuad: Quad;
+      /** Box the user is dragging. For a group it differs from the members' bounds once rotated. */
+      currentQuad: Quad;
       readonly dragStart: Point;
     };
 
@@ -91,6 +104,8 @@ export class ViewportController {
   private assetDropHandler: ((assetIndex: number, documentPoint: Point) => void) | null = null;
   /** Handles Paint Bucket clicks. */
   private fillHandler: ((documentPoint: Point) => void) | null = null;
+  /** Explains to the user why a press did nothing (locked layer, colour layer…). */
+  private blockedActionHandler: ((message: string) => void) | null = null;
 
   /**
    * @param elements - DOM elements of the viewport.
@@ -171,9 +186,8 @@ export class ViewportController {
     if (this.toolState.getTool() !== "crop") {
       return null;
     }
-    const document = this.store.getDocument();
-    const activeLayer = findLayerById(document, document.activeLayerId);
-    if (!activeLayer || !activeLayer.visible) {
+    const activeLayer = this.findActiveImageLayer();
+    if (!activeLayer) {
       return null;
     }
     const fullSourceQuad = computeFullSourceQuad(activeLayer);
@@ -187,20 +201,70 @@ export class ViewportController {
    */
   private updateSelectionOutline(): void {
     const overlay = this.elements.overlay;
-    const document = this.store.getDocument();
-    const activeLayer = findLayerById(document, document.activeLayerId);
     overlay.replaceChildren();
-    if (!activeLayer || !activeLayer.visible) {
+    const activeNode = this.findActiveVisibleNode();
+    const document = this.store.getDocument();
+    const gesture = this.activeGesture;
+    // While a group is transformed its box is the dragged quad, not the members' bounds.
+    const outlineQuad =
+      gesture?.kind === "transform" && activeNode?.id === gesture.layerId
+        ? gesture.currentQuad
+        : activeNode
+          ? getLayerTransformQuad(document, activeNode)
+          : null;
+    if (!activeNode || !outlineQuad) {
       return;
     }
     const cropPreview = this.computeCropPreview();
     if (cropPreview) {
       this.drawQuadOutline(cropPreview.fullSourceQuad, "crop-extent-outline");
     }
-    this.drawQuadOutline(activeLayer.cornerQuad, "layer-outline");
-    if (this.toolState.getTool() === "transform" || this.toolState.getTool() === "crop") {
-      this.drawTransformHandles(activeLayer.cornerQuad);
+    this.drawQuadOutline(outlineQuad, "layer-outline");
+    const tool = this.toolState.getTool();
+    const showsTransformHandles = tool === "transform" && this.describeTransformBlock(document, activeNode) === null;
+    const showsCropHandles = tool === "crop" && activeNode.kind === "image" && !isLayerEffectivelyLocked(document, activeNode.id);
+    if (showsTransformHandles || showsCropHandles) {
+      this.drawTransformHandles(outlineQuad);
     }
+  }
+
+  /**
+   * @returns The active layer or group when it and every group around it are visible.
+   */
+  private findActiveVisibleNode(): LayerNode | undefined {
+    const document = this.store.getDocument();
+    const activeNode = findLayerById(document, document.activeLayerId);
+    return activeNode && isLayerEffectivelyVisible(document, activeNode.id) ? activeNode : undefined;
+  }
+
+  /** @returns The active layer when it is a visible image layer (the only kind crop and fill act on). */
+  private findActiveImageLayer(): ImageLayer | undefined {
+    const activeNode = this.findActiveVisibleNode();
+    return activeNode?.kind === "image" ? activeNode : undefined;
+  }
+
+  /**
+   * Explains why a layer or group cannot be moved or transformed.
+   * @param document - Current document.
+   * @param node - Layer or group to check.
+   * @returns A message for the user, or null when it can be moved.
+   */
+  private describeTransformBlock(document: ImageDocument, node: LayerNode): string | null {
+    if (isLayerEffectivelyLocked(document, node.id)) {
+      return `"${node.name}" is locked.`;
+    }
+    if (node.kind === "color") {
+      return "Colour layers always fill the canvas, so they cannot be moved or transformed.";
+    }
+    if (!getLayerTransformQuad(document, node)) {
+      return `"${node.name}" has nothing to move.`;
+    }
+    return null;
+  }
+
+  /** Passes a "why nothing happened" message to the app. */
+  private reportBlockedAction(message: string): void {
+    this.blockedActionHandler?.(message);
   }
 
   /**
@@ -308,12 +372,22 @@ export class ViewportController {
       this.fillHandler?.(documentPoint);
       return;
     }
-    const hitLayer = findTopmostLayerAtPoint(this.store.getDocument(), documentPoint);
-    // Selecting is not an undo step of its own.
-    this.store.applyChange((document) => setActiveLayer(document, hitLayer ? hitLayer.id : null), { recordHistory: false });
-    if (hitLayer) {
-      this.startMoveGesture(event.pointerId, hitLayer.id, documentPoint);
+    const selectedNode = this.selectNodeAtPoint(documentPoint);
+    if (selectedNode) {
+      this.tryStartMoveGesture(event.pointerId, selectedNode, documentPoint);
     }
+  }
+
+  /**
+   * Selects what a canvas click hits (see findSelectableLayerAtPoint).
+   * @param documentPoint - Click position in document pixels.
+   * @returns The selected layer or group, or undefined for empty canvas.
+   */
+  private selectNodeAtPoint(documentPoint: Point): LayerNode | undefined {
+    const selectedNode = findSelectableLayerAtPoint(this.store.getDocument(), documentPoint);
+    // Selecting is not an undo step of its own.
+    this.store.applyChange((document) => setActiveLayer(document, selectedNode ? selectedNode.id : null), { recordHistory: false });
+    return selectedNode;
   }
 
   /**
@@ -324,12 +398,13 @@ export class ViewportController {
    */
   private tryStartTransformGesture(event: PointerEvent, screenPoint: Point, documentPoint: Point): boolean {
     const document = this.store.getDocument();
-    const activeLayer = findLayerById(document, document.activeLayerId);
-    if (!activeLayer || !activeLayer.visible) {
+    const activeNode = this.findActiveVisibleNode();
+    const startQuad = activeNode ? getLayerTransformQuad(document, activeNode) : null;
+    if (!activeNode || !startQuad) {
       return false;
     }
     const target = classifyTransformPress(
-      activeLayer.cornerQuad,
+      startQuad,
       this.view,
       screenPoint,
       documentPoint,
@@ -339,19 +414,26 @@ export class ViewportController {
     if (!target) {
       return false;
     }
+    const blockReason = this.describeTransformBlock(document, activeNode);
+    if (blockReason) {
+      this.reportBlockedAction(blockReason);
+      return true;
+    }
     if (target.action === "move") {
-      this.startMoveGesture(event.pointerId, activeLayer.id, documentPoint);
+      this.tryStartMoveGesture(event.pointerId, activeNode, documentPoint);
       return true;
     }
     this.gestureSequence += 1;
     this.activeGesture = {
       kind: "transform",
       pointerId: event.pointerId,
-      layerId: activeLayer.id,
+      layerId: activeNode.id,
       coalesceKey: `transform-${this.gestureSequence}`,
       action: target.action,
       handle: target.handle,
-      startQuad: activeLayer.cornerQuad,
+      startNode: activeNode,
+      startQuad,
+      currentQuad: startQuad,
       dragStart: documentPoint,
     };
     this.elements.container.setPointerCapture(event.pointerId);
@@ -364,9 +446,13 @@ export class ViewportController {
    */
   private handleCropPointerDown(event: PointerEvent, screenPoint: Point, documentPoint: Point): void {
     const document = this.store.getDocument();
-    const activeLayer = findLayerById(document, document.activeLayerId);
-    const grabbedHandle = activeLayer?.visible ? findHandleAtScreenPoint(activeLayer.cornerQuad, this.view, screenPoint) : null;
+    const activeLayer = this.findActiveImageLayer();
+    const grabbedHandle = activeLayer ? findHandleAtScreenPoint(activeLayer.cornerQuad, this.view, screenPoint) : null;
     if (activeLayer && grabbedHandle) {
+      if (isLayerEffectivelyLocked(document, activeLayer.id)) {
+        this.reportBlockedAction(`"${activeLayer.name}" is locked.`);
+        return;
+      }
       this.gestureSequence += 1;
       this.activeGesture = {
         kind: "layer-crop",
@@ -379,6 +465,7 @@ export class ViewportController {
       this.elements.container.setPointerCapture(event.pointerId);
       return;
     }
+    // Crop acts on single image layers, so select the layer itself, not its group.
     const hitLayer = findTopmostLayerAtPoint(document, documentPoint);
     this.store.applyChange((currentDocument) => setActiveLayer(currentDocument, hitLayer ? hitLayer.id : null), {
       recordHistory: false,
@@ -395,13 +482,23 @@ export class ViewportController {
     }
   }
 
-  /** Begins dragging a layer by whole pixels. */
-  private startMoveGesture(pointerId: number, layerId: string, documentPoint: Point): void {
+  /**
+   * Begins dragging a layer or group by whole pixels, unless it is locked or a colour layer.
+   * @param pointerId - Pointer that pressed.
+   * @param node - Layer or group to drag.
+   * @param documentPoint - Press position in document pixels.
+   */
+  private tryStartMoveGesture(pointerId: number, node: LayerNode, documentPoint: Point): void {
+    const blockReason = this.describeTransformBlock(this.store.getDocument(), node);
+    if (blockReason) {
+      this.reportBlockedAction(blockReason);
+      return;
+    }
     this.gestureSequence += 1;
     this.activeGesture = {
       kind: "move-layer",
       pointerId,
-      layerId,
+      layerId: node.id,
       coalesceKey: `move-${this.gestureSequence}`,
       startDocument: documentPoint,
       appliedDeltaX: 0,
@@ -434,7 +531,8 @@ export class ViewportController {
         screenToDocument(this.view, screenPoint),
         readModifiers(event),
       );
-      this.store.applyChange((document) => setLayerQuad(document, gesture.layerId, transformedQuad), {
+      gesture.currentQuad = transformedQuad;
+      this.store.applyChange((document) => transformLayerFromStart(document, gesture.startNode, gesture.startQuad, transformedQuad), {
         coalesceKey: gesture.coalesceKey,
       });
       return;
@@ -468,17 +566,18 @@ export class ViewportController {
   private updateHoverCursor(screenPoint: Point): void {
     const container = this.elements.container;
     const document = this.store.getDocument();
-    const activeLayer = findLayerById(document, document.activeLayerId);
+    const activeNode = this.findActiveVisibleNode();
     if (this.toolState.getTool() === "crop" || this.toolState.getTool() === "fill") {
       container.style.cursor = "crosshair";
       return;
     }
-    if (this.toolState.getTool() !== "transform" || !activeLayer || !activeLayer.visible) {
+    const transformQuad = activeNode && this.describeTransformBlock(document, activeNode) === null ? getLayerTransformQuad(document, activeNode) : null;
+    if (this.toolState.getTool() !== "transform" || !transformQuad) {
       container.style.cursor = "default";
       return;
     }
     const target = classifyTransformPress(
-      activeLayer.cornerQuad,
+      transformQuad,
       this.view,
       screenPoint,
       screenToDocument(this.view, screenPoint),
@@ -532,6 +631,13 @@ export class ViewportController {
    */
   setFillHandler(handler: (documentPoint: Point) => void): void {
     this.fillHandler = handler;
+  }
+
+  /**
+   * @param handler - Called with a message when a press was refused (locked layer, colour layer…).
+   */
+  setBlockedActionHandler(handler: (message: string) => void): void {
+    this.blockedActionHandler = handler;
   }
 
   /** Accepts image files dragged in from the OS and assets from the Assets panel. */

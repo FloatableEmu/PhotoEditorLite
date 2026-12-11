@@ -12,6 +12,7 @@ import {
   computeVisibleLayersRegion,
   roundCanvasRect,
 } from "../../src/document/crop-operations";
+import { asImageLayer } from "./test-helpers";
 
 const makeLayer = () =>
   createImageLayer({ name: "photo", pixelSourceId: "source", sourceWidth: 100, sourceHeight: 50, positionX: 10, positionY: 20 });
@@ -22,9 +23,9 @@ describe("canvas crop", () => {
     const document = addLayerOnTop(createEmptyDocument(200, 200), layer);
     const cropped = cropCanvasToRect(document, { x: 10, y: 20, width: 100, height: 50 });
     expect([cropped.widthPx, cropped.heightPx]).toEqual([100, 50]);
-    expect(cropped.layers[0]!.cornerQuad[0]).toEqual({ x: 0, y: 0 });
+    expect(asImageLayer(cropped.layers[0]).cornerQuad[0]).toEqual({ x: 0, y: 0 });
     // Non-destructive: the layer keeps its full source.
-    expect(cropped.layers[0]!.sourceCrop).toEqual(layer.sourceCrop);
+    expect(asImageLayer(cropped.layers[0]).sourceCrop).toEqual(layer.sourceCrop);
   });
 
   it("can grow the canvas beyond its bounds", () => {
@@ -108,7 +109,7 @@ describe("layer crop", () => {
     const document = addLayerOnTop(addLayerOnTop(createEmptyDocument(), first), second);
     const result = cropLayerFromHandle(second, { kind: "edge", index: 2 }, { x: 0, y: 30 })!;
     const updated = applyLayerCrop(document, second.id, result);
-    expect(updated.layers[0]!.sourceCrop.height).toBe(50);
-    expect(updated.layers[1]!.sourceCrop.height).toBe(10);
+    expect(asImageLayer(updated.layers[0]).sourceCrop.height).toBe(50);
+    expect(asImageLayer(updated.layers[1]).sourceCrop.height).toBe(10);
   });
 });
