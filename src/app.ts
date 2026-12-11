@@ -6,7 +6,6 @@
  */
 import { DocumentStore } from "./document/document-store";
 import {
-  collectReferencedPixelSources,
   createEmptyDocument,
   createImageLayer,
   type ImageDocument,
@@ -39,6 +38,9 @@ export class PhotoshopLiteApp {
   private readonly layerPanel: LayerPanel;
   private readonly statusBar: StatusBar;
   private pixelSourceSequence = 0;
+  private importBatchSequence = 0;
+  private readonly undoButton: HTMLButtonElement | null;
+  private readonly redoButton: HTMLButtonElement | null;
   /** Imports run one at a time so only one decoded image is in memory at once. */
   private importQueue: Promise<void> = Promise.resolve();
   private isExporting = false;
@@ -57,6 +59,8 @@ export class PhotoshopLiteApp {
 
     this.store.subscribe((document) => this.handleDocumentChanged(document));
     this.viewport.onViewChanged(() => this.refreshStatus());
+    this.undoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]');
+    this.redoButton = elements.toolbar.querySelector<HTMLButtonElement>('[data-action="redo"]');
     this.attachToolbarHandlers(elements.toolbar);
     this.attachKeyboardShortcuts();
 
@@ -69,10 +73,22 @@ export class PhotoshopLiteApp {
 
   /** Reacts to every document change: frees unused pixels, redraws, refreshes panels. */
   private handleDocumentChanged(document: ImageDocument): void {
-    this.renderer.releaseUnreferencedSources(collectReferencedPixelSources(document));
+    // Keep textures that undo/redo may still need; free everything else.
+    this.renderer.releaseUnreferencedSources(this.store.collectAllReferencedPixelSources());
+    this.syncHistoryButtons();
     this.layerPanel.render(document);
     this.viewport.requestRender();
     this.refreshStatus();
+  }
+
+  /** Enables or disables the Undo and Redo buttons to match the history. */
+  private syncHistoryButtons(): void {
+    if (this.undoButton) {
+      this.undoButton.disabled = !this.store.canUndo();
+    }
+    if (this.redoButton) {
+      this.redoButton.disabled = !this.store.canRedo();
+    }
   }
 
   /** Updates the status bar summary. */
@@ -85,14 +101,15 @@ export class PhotoshopLiteApp {
     const layerCount = this.store.getDocument().layers.length;
     if (layerCount > 0) {
       const confirmed = await confirmDestructiveAction(
-        `Discard the current document and its ${layerCount} layer(s)? This cannot be undone.`,
+        `Discard the current document and its ${layerCount} layer(s)? This clears undo history and cannot be undone.`,
         "New document",
       );
       if (!confirmed) {
         return;
       }
     }
-    this.store.applyChange(() => createEmptyDocument());
+    // History is cleared too, which frees every texture it was holding.
+    this.store.resetWithDocument(createEmptyDocument());
     this.viewport.zoomToFit();
     this.statusBar.showMessage("New document.");
   }
@@ -119,12 +136,15 @@ export class PhotoshopLiteApp {
    * @param pickedFiles - Files to import.
    */
   private async importFiles(pickedFiles: readonly PickedFile[]): Promise<void> {
+    // The whole batch (canvas resize + every new layer) is one undo step.
+    this.importBatchSequence += 1;
+    const importCoalesceKey = `import-${this.importBatchSequence}`;
     const failures: string[] = [];
     const downscaledNames: string[] = [];
     let importedCount = 0;
     for (const pickedFile of pickedFiles) {
       try {
-        const wasDownscaled = await this.importSingleFile(pickedFile);
+        const wasDownscaled = await this.importSingleFile(pickedFile, importCoalesceKey);
         importedCount += 1;
         if (wasDownscaled) {
           downscaledNames.push(getFileStem(pickedFile.name));
@@ -141,7 +161,7 @@ export class PhotoshopLiteApp {
    * The first image in an empty document sets the canvas size.
    * @returns True when the image had to be downscaled to fit the GPU.
    */
-  private async importSingleFile(pickedFile: PickedFile): Promise<boolean> {
+  private async importSingleFile(pickedFile: PickedFile, coalesceKey: string): Promise<boolean> {
     const decoded = await decodeImageBytes(pickedFile.bytes, pickedFile.name, this.renderer.maxTextureSize);
     const { bitmap } = decoded;
     // Capture the size now: ImageBitmap.close() resets width/height to 0.
@@ -149,7 +169,7 @@ export class PhotoshopLiteApp {
     const sourceHeight = bitmap.height;
     const isFirstLayer = this.store.getDocument().layers.length === 0;
     if (isFirstLayer) {
-      this.store.applyChange(() => createEmptyDocument(sourceWidth, sourceHeight));
+      this.store.applyChange(() => createEmptyDocument(sourceWidth, sourceHeight), { coalesceKey });
     }
     this.pixelSourceSequence += 1;
     const pixelSourceId = `source-${this.pixelSourceSequence}`;
@@ -169,7 +189,7 @@ export class PhotoshopLiteApp {
       positionX: Math.round((document.widthPx - sourceWidth) / 2),
       positionY: Math.round((document.heightPx - sourceHeight) / 2),
     });
-    this.store.applyChange((currentDocument) => addLayerOnTop(currentDocument, layer));
+    this.store.applyChange((currentDocument) => addLayerOnTop(currentDocument, layer), { coalesceKey });
     if (isFirstLayer) {
       this.viewport.zoomToFit();
     }
@@ -230,6 +250,8 @@ export class PhotoshopLiteApp {
       "export-png": () => void this.exportPng(),
       "zoom-to-fit": () => this.viewport.zoomToFit(),
       "zoom-actual": () => this.viewport.zoomToActualSize(),
+      undo: () => this.store.undo(),
+      redo: () => this.store.redo(),
     };
     toolbar.addEventListener("click", (event) => {
       const actionName = (event.target as HTMLElement).closest<HTMLElement>("[data-action]")?.dataset.action;
@@ -238,7 +260,7 @@ export class PhotoshopLiteApp {
     });
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Delete. */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete. */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isTextEntryTarget(event.target)) {
@@ -251,6 +273,8 @@ export class PhotoshopLiteApp {
         "Ctrl+e": () => void this.exportPng(),
         "Ctrl+0": () => this.viewport.zoomToFit(),
         "Ctrl+1": () => this.viewport.zoomToActualSize(),
+        "Ctrl+z": () => (event.shiftKey ? this.store.redo() : this.store.undo()),
+        "Ctrl+y": () => this.store.redo(),
         delete: () => this.layerPanel.deleteActiveLayer(),
       };
       const shortcut = shortcuts[shortcutKey];

@@ -37,6 +37,8 @@ type PointerGesture =
       readonly kind: "move-layer";
       readonly pointerId: number;
       readonly layerId: string;
+      /** Merges every step of this drag into one undo step. */
+      readonly coalesceKey: string;
       readonly startDocument: Point;
       appliedDeltaX: number;
       appliedDeltaY: number;
@@ -47,6 +49,7 @@ export class ViewportController {
   private renderPending = false;
   private activeGesture: PointerGesture | null = null;
   private isSpaceHeld = false;
+  private moveGestureSequence = 0;
   private readonly viewListeners = new Set<() => void>();
 
   /**
@@ -198,12 +201,14 @@ export class ViewportController {
     }
     const documentPoint = screenToDocument(this.view, screenPoint);
     const hitLayer = findTopmostLayerAtPoint(this.store.getDocument(), documentPoint);
-    this.store.applyChange((document) => setActiveLayer(document, hitLayer ? hitLayer.id : null));
+    this.store.applyChange((document) => setActiveLayer(document, hitLayer ? hitLayer.id : null), { recordHistory: false });
     if (!hitLayer) {
       return;
     }
+    this.moveGestureSequence += 1;
     this.activeGesture = {
       kind: "move-layer",
+      coalesceKey: `move-${this.moveGestureSequence}`,
       pointerId: event.pointerId,
       layerId: hitLayer.id,
       startDocument: documentPoint,
@@ -240,7 +245,9 @@ export class ViewportController {
     }
     gesture.appliedDeltaX = totalDeltaX;
     gesture.appliedDeltaY = totalDeltaY;
-    this.store.applyChange((document) => translateLayer(document, gesture.layerId, stepX, stepY));
+    this.store.applyChange((document) => translateLayer(document, gesture.layerId, stepX, stepY), {
+      coalesceKey: gesture.coalesceKey,
+    });
   }
 
   /** Mouse wheel zooms around the cursor. */

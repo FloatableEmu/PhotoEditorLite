@@ -11,7 +11,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Canvas, zoom/pan, transparency checkerboard | Done |
 | Layers: import as layer, select, drag, show/hide, opacity, reorder, delete | Done |
 | PNG import and export with exact alpha | Done, verified byte-exact by an e2e test |
-| Undo/redo | Next |
+| Undo/redo (50 steps; a drag or slider move is one step) | Done |
 | Transform: resize, rotate, skew, distort | Planned. The renderer already supports projective quads |
 | Crop: canvas and per layer | Planned. The model already has `sourceCrop` |
 | Paint bucket fill | Planned |

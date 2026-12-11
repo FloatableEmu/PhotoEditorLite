@@ -3,7 +3,7 @@
  * first, matching Photoshop. The DOM is rebuilt only when something the list
  * displays changes, not on every layer move.
  */
-import type { DocumentStore } from "../document/document-store";
+import type { ChangeOptions, DocumentStore } from "../document/document-store";
 import { findLayerById, type ImageDocument } from "../document/document-model";
 import {
   moveLayerInStack,
@@ -24,6 +24,8 @@ export interface LayerPanelElements {
 
 export class LayerPanel {
   private renderedSignature = "";
+  /** Increments per opacity slider gesture so each drag is one undo step. */
+  private opacityGestureSequence = 0;
 
   /**
    * @param elements - Panel DOM elements.
@@ -107,11 +109,18 @@ export class LayerPanel {
       }
       const clickedLayerId = target.closest<HTMLElement>("[data-layer-id]")?.dataset.layerId;
       if (clickedLayerId) {
-        this.store.applyChange((document) => setActiveLayer(document, clickedLayerId));
+        // Selecting is not an undo step of its own.
+        this.store.applyChange((document) => setActiveLayer(document, clickedLayerId), { recordHistory: false });
       }
     });
     opacitySlider.addEventListener("input", () => {
-      this.applyToActiveLayer((document, layerId) => setLayerOpacity(document, layerId, Number(opacitySlider.value) / 100));
+      // One slider drag = one undo step; "change" fires on release and starts a new gesture.
+      this.applyToActiveLayer((document, layerId) => setLayerOpacity(document, layerId, Number(opacitySlider.value) / 100), {
+        coalesceKey: `opacity-${this.opacityGestureSequence}`,
+      });
+    });
+    opacitySlider.addEventListener("change", () => {
+      this.opacityGestureSequence += 1;
     });
     moveUpButton.addEventListener("click", () => this.applyToActiveLayer((document, layerId) => moveLayerInStack(document, layerId, 1)));
     moveDownButton.addEventListener("click", () => this.applyToActiveLayer((document, layerId) => moveLayerInStack(document, layerId, -1)));
@@ -124,8 +133,11 @@ export class LayerPanel {
   }
 
   /** Runs an operation on the active layer when one is selected. */
-  private applyToActiveLayer(operation: (document: ImageDocument, layerId: string) => ImageDocument): void {
-    this.store.applyChange((document) => (document.activeLayerId ? operation(document, document.activeLayerId) : document));
+  private applyToActiveLayer(
+    operation: (document: ImageDocument, layerId: string) => ImageDocument,
+    options: ChangeOptions = {},
+  ): void {
+    this.store.applyChange((document) => (document.activeLayerId ? operation(document, document.activeLayerId) : document), options);
   }
 }
 

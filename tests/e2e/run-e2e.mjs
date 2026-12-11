@@ -150,6 +150,15 @@ async function main() {
     const movedDifferences = describeDifferences(movedExport.pixels, expectedComposite, 64);
     check("dragged layer composites at the new position exactly", movedDifferences.length === 0, movedDifferences.slice(0, 5).join("; "));
 
+    // 2b. Undo restores the pre-drag position in one step; redo re-applies it.
+    await page.keyboard.press("Control+z");
+    const undoneExport = await exportAndDecode(page, "drag-undone.png");
+    const centredComposite = compositeOpaque(baseExpected, 64, overlayExpected, 20, 20, 22, 14);
+    check("Ctrl+Z undoes the whole drag in one step", describeDifferences(undoneExport.pixels, centredComposite, 64).length === 0);
+    await page.click('[data-action="redo"]');
+    const redoneExport = await exportAndDecode(page, "drag-redone.png");
+    check("Redo re-applies the drag", describeDifferences(redoneExport.pixels, expectedComposite, 64).length === 0);
+
     // 3. Hiding the top layer removes it from the export.
     await page.click('.layer-item:first-child .visibility-toggle');
     const hiddenExport = await exportAndDecode(page, "top-hidden.png");
