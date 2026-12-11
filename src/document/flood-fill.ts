@@ -118,8 +118,12 @@ export function computeFillMask(image: RgbaImage, region: Rect, seed: Point, opt
 /**
  * Gives partial strength to pixels whose colour distance lies in the band
  * (tolerance, tolerance + edgeBlend]. Strength falls linearly across the band.
- * Only reads FULL_FILL_STRENGTH neighbours, so pixels added here never
- * extend the blend further.
+ *
+ * Contiguous mode grows the blend outward from the fully filled area, one
+ * neighbour (8-connected) at a time, and only ever steps to a pixel whose
+ * colour is at least as far from the clicked colour as the one it came
+ * from. That walks across an anti-aliased edge towards the outline's core
+ * but never down the other side of it, so the blend cannot leak through.
  */
 function addEdgeBlend(
   imageWidth: number,
@@ -129,32 +133,57 @@ function addEdgeBlend(
   options: FillOptions,
 ): void {
   const bandWidth = Math.min(MAX_EDGE_BLEND, options.edgeBlend);
+  const strengthForDistance = (distance: number): number => {
+    const distancePastTolerance = distance - options.tolerance;
+    if (distancePastTolerance <= 0 || distancePastTolerance > bandWidth) {
+      return 0;
+    }
+    // 1 step past the tolerance -> nearly full; at the end of the band -> faint (never 0 or full).
+    return Math.max(1, Math.round((FULL_FILL_STRENGTH * (bandWidth + 1 - distancePastTolerance)) / (bandWidth + 1)));
+  };
+  if (!options.contiguous) {
+    forEachRegionPixel(imageWidth, region, (pixelIndex) => {
+      if (!mask[pixelIndex]) {
+        mask[pixelIndex] = strengthForDistance(distanceTo(pixelIndex));
+      }
+    });
+    return;
+  }
   const regionRight = region.x + region.width - 1;
   const regionBottom = region.y + region.height - 1;
-  const touchesFullFill = (columnIndex: number, rowIndex: number): boolean => {
-    for (let neighbourY = Math.max(region.y, rowIndex - 1); neighbourY <= Math.min(regionBottom, rowIndex + 1); neighbourY += 1) {
-      for (let neighbourX = Math.max(region.x, columnIndex - 1); neighbourX <= Math.min(regionRight, columnIndex + 1); neighbourX += 1) {
-        if (mask[neighbourY * imageWidth + neighbourX] === FULL_FILL_STRENGTH) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
-  forEachRegionPixel(imageWidth, region, (pixelIndex, columnIndex, rowIndex) => {
+  /** Pixels already blended, waiting to spread to their neighbours. */
+  const pendingPixels: number[] = [];
+  /** Blends a pixel reached from a neighbour at fromDistance, if allowed. */
+  const tryBlend = (pixelIndex: number, fromDistance: number): void => {
     if (mask[pixelIndex]) {
       return;
     }
-    const distancePastTolerance = distanceTo(pixelIndex) - options.tolerance;
-    if (distancePastTolerance <= 0 || distancePastTolerance > bandWidth) {
-      return;
+    const distance = distanceTo(pixelIndex);
+    const strength = distance >= fromDistance ? strengthForDistance(distance) : 0;
+    if (strength > 0) {
+      mask[pixelIndex] = strength;
+      pendingPixels.push(pixelIndex);
     }
-    if (options.contiguous && !touchesFullFill(columnIndex, rowIndex)) {
-      return;
+  };
+  const visitNeighbours = (pixelIndex: number, fromDistance: number): void => {
+    const columnIndex = pixelIndex % imageWidth;
+    const rowIndex = (pixelIndex - columnIndex) / imageWidth;
+    for (let neighbourY = Math.max(region.y, rowIndex - 1); neighbourY <= Math.min(regionBottom, rowIndex + 1); neighbourY += 1) {
+      for (let neighbourX = Math.max(region.x, columnIndex - 1); neighbourX <= Math.min(regionRight, columnIndex + 1); neighbourX += 1) {
+        tryBlend(neighbourY * imageWidth + neighbourX, fromDistance);
+      }
     }
-    // 1 step past the tolerance -> nearly full; at the end of the band -> faint (never 0 or full).
-    mask[pixelIndex] = Math.max(1, Math.round((FULL_FILL_STRENGTH * (bandWidth + 1 - distancePastTolerance)) / (bandWidth + 1)));
+  };
+  // Seed: every pixel touching the full fill (a full pixel counts as distance 0).
+  forEachRegionPixel(imageWidth, region, (pixelIndex) => {
+    if (mask[pixelIndex] === FULL_FILL_STRENGTH) {
+      visitNeighbours(pixelIndex, 0);
+    }
   });
+  while (pendingPixels.length > 0) {
+    const pixelIndex = pendingPixels.pop()!;
+    visitNeighbours(pixelIndex, distanceTo(pixelIndex));
+  }
 }
 
 /** Calls back for every pixel of a region, in reading order. */
@@ -275,53 +304,98 @@ export function computeFillCoverage(mask: Uint8Array, imageWidth: number, region
   return { box, values };
 }
 
+/** What a fill paints and what it replaces. */
+export interface FillPaint {
+  /** Fill colour. */
+  readonly color: RgbaColor;
+  /** Colour of the clicked pixel: the "background" the fill replaces. */
+  readonly targetColor: RgbaColor;
+  /** Tolerance used for the mask; pixels within it are replaced outright. */
+  readonly tolerance: number;
+}
+
 /**
- * Paints the fill colour over a copy of the image, blended by coverage
- * (the "modify layer pixels" behaviour). Full coverage replaces the pixel
- * outright; partial coverage composites the colour over it (source-over).
+ * Applies the fill to a copy of the image (the "modify layer pixels"
+ * behaviour). Full-strength pixels within the tolerance become the fill
+ * colour. Partly covered pixels are treated as a mix of the clicked colour
+ * and something else (an outline): only the clicked-colour part is swapped
+ * for the fill colour. For black line art on transparency this puts the fill
+ * behind the anti-aliased edge, so no halo is left.
  * @param image - Original layer pixels (not changed).
  * @param coverage - Output of computeFillCoverage.
- * @param color - Fill colour.
+ * @param paint - Fill colour, clicked colour and tolerance.
  * @returns New pixel buffer.
  */
-export function paintCoverageOverImage(image: RgbaImage, coverage: FillCoverage, color: RgbaColor): Uint8Array {
+export function paintCoverageOverImage(image: RgbaImage, coverage: FillCoverage, paint: FillPaint): Uint8Array {
   const result = new Uint8Array(image.pixels);
   forEachCoveredPixel(image.width, coverage, (byteIndex, strength) => {
-    const sourceAlpha = (color.alpha / 255) * strength;
-    const destinationAlpha = result[byteIndex + 3]! / 255;
-    const outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha);
-    if (outputAlpha <= 0) {
-      return;
-    }
-    // Straight-alpha source-over, one channel at a time.
-    const blendChannel = (sourceChannel: number, destinationChannel: number): number =>
-      Math.round((sourceChannel * sourceAlpha + destinationChannel * destinationAlpha * (1 - sourceAlpha)) / outputAlpha);
-    result[byteIndex] = blendChannel(color.red, result[byteIndex]!);
-    result[byteIndex + 1] = blendChannel(color.green, result[byteIndex + 1]!);
-    result[byteIndex + 2] = blendChannel(color.blue, result[byteIndex + 2]!);
-    result[byteIndex + 3] = Math.round(outputAlpha * 255);
+    writeFilledPixel(image.pixels, byteIndex, strength, paint, result);
   });
   return result;
 }
 
 /**
- * Builds a transparent image holding only the fill, its alpha following the
- * coverage (the "fill on a new layer" behaviour).
- * @param width - Image width.
- * @param height - Image height.
+ * Builds the "fill on a new layer" image: transparent except where the fill
+ * changes a pixel, which holds the filled result. Placed above the original,
+ * it shows the same picture as filling the layer itself.
+ * @param image - Original layer pixels (not changed).
  * @param coverage - Output of computeFillCoverage.
- * @param color - Fill colour.
+ * @param paint - Fill colour, clicked colour and tolerance.
  * @returns New pixel buffer.
  */
-export function createImageFromCoverage(width: number, height: number, coverage: FillCoverage, color: RgbaColor): Uint8Array {
-  const result = new Uint8Array(width * height * 4);
-  forEachCoveredPixel(width, coverage, (byteIndex, strength) => {
-    result[byteIndex] = color.red;
-    result[byteIndex + 1] = color.green;
-    result[byteIndex + 2] = color.blue;
-    result[byteIndex + 3] = Math.round(color.alpha * strength);
+export function createImageFromCoverage(image: RgbaImage, coverage: FillCoverage, paint: FillPaint): Uint8Array {
+  const result = new Uint8Array(image.width * image.height * 4);
+  forEachCoveredPixel(image.width, coverage, (byteIndex, strength) => {
+    writeFilledPixel(image.pixels, byteIndex, strength, paint, result);
   });
   return result;
+}
+
+/**
+ * Computes one filled pixel and writes it to the output (untouched pixels
+ * are not written, so a new-layer image stays transparent there).
+ *
+ * Works in premultiplied space: result = pixel + strength * (fill - clicked).
+ * The strength is capped at the share of the pixel that can be the clicked
+ * colour (1 - distance / 255), so a feathered edge never paints over a
+ * contrasting outline, only the background part of an edge pixel.
+ */
+function writeFilledPixel(source: Uint8Array, byteIndex: number, coverageStrength: number, paint: FillPaint, output: Uint8Array): void {
+  const distance = computeColorDistance(source, byteIndex / 4, paint.targetColor);
+  const strength = distance <= paint.tolerance ? coverageStrength : Math.min(coverageStrength, 1 - distance / 255);
+  if (strength <= 0) {
+    return;
+  }
+  if (strength >= 1) {
+    output[byteIndex] = paint.color.red;
+    output[byteIndex + 1] = paint.color.green;
+    output[byteIndex + 2] = paint.color.blue;
+    output[byteIndex + 3] = paint.color.alpha;
+    return;
+  }
+  const pixelAlpha = source[byteIndex + 3]!;
+  const fillAlpha = paint.color.alpha;
+  const targetAlpha = paint.targetColor.alpha;
+  const outputAlpha = clampByte(pixelAlpha + strength * (fillAlpha - targetAlpha));
+  if (outputAlpha <= 0) {
+    output.fill(0, byteIndex, byteIndex + 4);
+    return;
+  }
+  /** One colour channel: premultiply, swap the clicked share for the fill, unpremultiply. */
+  const blendChannel = (pixelChannel: number, fillChannel: number, targetChannel: number): number => {
+    const premultipliedValue =
+      (pixelChannel * pixelAlpha + strength * (fillChannel * fillAlpha - targetChannel * targetAlpha)) / 255;
+    return clampByte((Math.min(outputAlpha, Math.max(0, premultipliedValue)) * 255) / outputAlpha);
+  };
+  output[byteIndex] = blendChannel(source[byteIndex]!, paint.color.red, paint.targetColor.red);
+  output[byteIndex + 1] = blendChannel(source[byteIndex + 1]!, paint.color.green, paint.targetColor.green);
+  output[byteIndex + 2] = blendChannel(source[byteIndex + 2]!, paint.color.blue, paint.targetColor.blue);
+  output[byteIndex + 3] = Math.round(outputAlpha);
+}
+
+/** @returns The value rounded and limited to 0..255. */
+function clampByte(value: number): number {
+  return Math.min(255, Math.max(0, Math.round(value)));
 }
 
 /**
@@ -433,6 +507,15 @@ export function countMaskedPixels(mask: Uint8Array): number {
   return maskedCount;
 }
 
+/**
+ * @param image - Layer pixels.
+ * @param point - Pixel position.
+ * @returns The colour there (the fill's clicked colour).
+ */
+export function readPixelColor(image: RgbaImage, point: Point): RgbaColor {
+  return readPixel(image.pixels, point.y * image.width + point.x);
+}
+
 /** Reads one pixel as a colour. */
 function readPixel(pixels: Uint8Array, pixelIndex: number): RgbaColor {
   const byteIndex = pixelIndex * 4;
@@ -440,21 +523,22 @@ function readPixel(pixels: Uint8Array, pixelIndex: number): RgbaColor {
 }
 
 /**
- * Colour distance between a pixel and a colour: the largest difference of
- * any RGBA channel, 0..255. Reads bytes directly (this runs once per pixel,
- * so it allocates nothing). Two fully transparent pixels are distance 0:
- * their RGB is invisible and often arbitrary.
+ * Colour distance between a pixel and a colour, 0..255: the largest
+ * difference of any channel after premultiplying by alpha. Premultiplying
+ * makes a faint pixel close to a transparent one whatever its RGB, so the
+ * soft edge of line art on transparency is measured by how opaque it is.
+ * For opaque colours this is the plain largest RGB difference.
+ * Reads bytes directly (runs once per pixel, allocates nothing).
  */
 function computeColorDistance(pixels: Uint8Array, pixelIndex: number, target: RgbaColor): number {
   const byteIndex = pixelIndex * 4;
   const alpha = pixels[byteIndex + 3]!;
-  if (alpha === 0 && target.alpha === 0) {
-    return 0;
-  }
+  const channelDistance = (pixelChannel: number, targetChannel: number): number =>
+    Math.abs(pixelChannel * alpha - targetChannel * target.alpha) / 255;
   return Math.max(
-    Math.abs(pixels[byteIndex]! - target.red),
-    Math.abs(pixels[byteIndex + 1]! - target.green),
-    Math.abs(pixels[byteIndex + 2]! - target.blue),
+    channelDistance(pixels[byteIndex]!, target.red),
+    channelDistance(pixels[byteIndex + 1]!, target.green),
+    channelDistance(pixels[byteIndex + 2]!, target.blue),
     Math.abs(alpha - target.alpha),
   );
 }

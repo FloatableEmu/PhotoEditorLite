@@ -133,21 +133,60 @@ describe("edge blend by colour closeness", () => {
   });
 });
 
+describe("filling inside line art on transparency (no halo)", () => {
+  /** One row: transparent, transparent, then a black outline whose edge is anti-aliased by alpha. */
+  const lineArtRow = (): RgbaImage => {
+    const alphas = [0, 0, 60, 180, 255, 180, 60, 0];
+    const pixels = new Uint8Array(alphas.length * 4);
+    alphas.forEach((alpha, index) => pixels.set(alpha ? [0, 0, 0, alpha] : [255, 255, 255, 0], index * 4));
+    return { width: alphas.length, height: 1, pixels };
+  };
+  const red = { red: 255, green: 0, blue: 0, alpha: 255 };
+  const transparentTarget = { red: 255, green: 255, blue: 255, alpha: 0 };
+
+  it("blends across the anti-aliased edge up to the outline core, not past it", () => {
+    const image = lineArtRow();
+    const mask = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, { tolerance: 0, contiguous: true, edgeBlend: 255 });
+    // Both soft edge pixels and the core blend (core very faintly); the far side is untouched.
+    expect(maskToRows(mask, 8)).toEqual(["11~~~000"]);
+  });
+
+  it("puts the fill behind the soft edge so it becomes solid, darkened by the line", () => {
+    const image = lineArtRow();
+    const mask = computeFillMask(image, fullRegion(image), { x: 0, y: 0 }, { tolerance: 0, contiguous: true, edgeBlend: 255 });
+    const coverage = computeFillCoverage(mask, 8, fullRegion(image), 0)!;
+    const painted = paintCoverageOverImage(image, coverage, { color: red, targetColor: transparentTarget, tolerance: 0 });
+    const pixelAt = (index: number) => [...painted.subarray(index * 4, index * 4 + 4)];
+    expect(pixelAt(0)).toEqual([255, 0, 0, 255]);
+    // The 60-alpha edge: now (nearly) opaque, dark red = black line over red fill.
+    const softEdge = pixelAt(2);
+    expect(softEdge[3]).toBeGreaterThanOrEqual(254);
+    expect(softEdge[0]).toBeGreaterThan(150);
+    expect(softEdge[0]).toBeLessThan(220);
+    expect(softEdge[1]).toBe(0);
+    // The core stays black and opaque; the far side stays as it was.
+    expect(pixelAt(4)).toEqual([0, 0, 0, 255]);
+    expect(pixelAt(6)).toEqual([0, 0, 0, 60]);
+  });
+});
+
 describe("applying a fill", () => {
   const red = { red: 255, green: 0, blue: 0, alpha: 255 };
+  const white = { red: 255, green: 255, blue: 255, alpha: 255 };
+  const redOverWhite = { color: red, targetColor: white, tolerance: 0 };
   const hardCoverage = (mask: number[], width: number) =>
     computeFillCoverage(new Uint8Array(mask.map((isFilled) => isFilled * 255)), width, { x: 0, y: 0, width, height: mask.length / width }, 0)!;
 
   it("paints over a copy and leaves the original untouched", () => {
     const image = imageFromRows([".#"]);
     const original = new Uint8Array(image.pixels);
-    const painted = paintCoverageOverImage(image, hardCoverage([1, 0], 2), red);
+    const painted = paintCoverageOverImage(image, hardCoverage([1, 0], 2), redOverWhite);
     expect([...painted]).toEqual([255, 0, 0, 255, 0, 0, 0, 255]);
     expect(image.pixels).toEqual(original);
   });
 
   it("builds a new-layer image that is transparent outside the fill", () => {
-    const pixels = createImageFromCoverage(2, 1, hardCoverage([0, 1], 2), red);
+    const pixels = createImageFromCoverage(imageFromRows([".."]), hardCoverage([0, 1], 2), redOverWhite);
     expect([...pixels]).toEqual([0, 0, 0, 0, 255, 0, 0, 255]);
   });
 
@@ -200,7 +239,8 @@ describe("feathering", () => {
   it("blends partial coverage over the existing pixel", () => {
     const image = imageFromRows([".".repeat(width), ".".repeat(width), ".".repeat(width), ".".repeat(width), ".".repeat(width)]);
     const coverage = computeFillCoverage(halfMask, width, region, 4)!;
-    const painted = paintCoverageOverImage(image, coverage, { red: 0, green: 0, blue: 0, alpha: 255 });
+    const black = { red: 0, green: 0, blue: 0, alpha: 255 };
+    const painted = paintCoverageOverImage(image, coverage, { color: black, targetColor: { red: 255, green: 255, blue: 255, alpha: 255 }, tolerance: 0 });
     const greyAt = (columnIndex: number) => painted[(2 * width + columnIndex) * 4]!;
     expect(greyAt(0)).toBe(0); // fully filled with black
     expect(greyAt(10)).toBeGreaterThan(0); // partly black
@@ -209,9 +249,11 @@ describe("feathering", () => {
     expect(painted[(2 * width + 10) * 4 + 3]).toBe(255); // opaque stays opaque
   });
 
-  it("gives a new-layer fill soft alpha at the edge", () => {
+  it("gives a fill on transparency soft alpha at the edge", () => {
+    const transparentImage = imageFromRows(Array.from({ length: height }, () => " ".repeat(width)));
     const coverage = computeFillCoverage(halfMask, width, region, 4)!;
-    const pixels = createImageFromCoverage(width, height, coverage, { red: 9, green: 8, blue: 7, alpha: 255 });
+    const paint = { color: { red: 9, green: 8, blue: 7, alpha: 255 }, targetColor: { red: 17, green: 99, blue: 3, alpha: 0 }, tolerance: 0 };
+    const pixels = createImageFromCoverage(transparentImage, coverage, paint);
     const alphaAt = (columnIndex: number) => pixels[(2 * width + columnIndex) * 4 + 3]!;
     expect(alphaAt(0)).toBe(255);
     expect(alphaAt(10)).toBeGreaterThan(0);

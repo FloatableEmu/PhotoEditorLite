@@ -23,6 +23,7 @@ import {
   createImageFromCoverage,
   mapDocumentPointToSourcePixel,
   paintCoverageOverImage,
+  readPixelColor,
   parseHexColor,
   type FillOptions,
   type RgbaColor,
@@ -216,14 +217,15 @@ export class PhotoshopLiteApp {
       if (!fillCoverage) {
         return;
       }
+      const fillPaint = { color: fillColor, targetColor: readPixelColor(layerImage, seedPixel), tolerance: fillOptions.tolerance };
       const pixelSourceId = this.allocatePixelSourceId();
       if (this.settings.get().fillCreatesNewLayer) {
-        const fillPixels = createImageFromCoverage(layerImage.width, layerImage.height, fillCoverage, fillColor);
+        const fillPixels = createImageFromCoverage(layerImage, fillCoverage, fillPaint);
         this.renderer.uploadRgbaBytes(pixelSourceId, layerImage.width, layerImage.height, fillPixels);
         const fillLayer = this.createFillLayer(activeLayer, pixelSourceId);
         this.store.applyChange((currentDocument) => insertLayerAbove(currentDocument, fillLayer, activeLayer.id));
       } else {
-        const filledPixels = paintCoverageOverImage(layerImage, fillCoverage, fillColor);
+        const filledPixels = paintCoverageOverImage(layerImage, fillCoverage, fillPaint);
         this.renderer.uploadRgbaBytes(pixelSourceId, layerImage.width, layerImage.height, filledPixels);
         this.store.applyChange((currentDocument) => replaceLayerPixelSource(currentDocument, activeLayer.id, pixelSourceId));
       }
