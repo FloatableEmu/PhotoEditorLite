@@ -14,6 +14,16 @@
       <button type="button" data-action="export-png" title="Export the composite as a PNG with transparency">Export PNG…</button>
       <button type="button" data-action="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
       <button type="button" data-action="redo" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" disabled>Redo</button>
+      <span class="toolbar-separator"></span>
+      <button type="button" data-tool="move" title="Move tool (V): drag layers">Move</button>
+      <button type="button" data-tool="transform" title="Transform tool (T): resize, rotate, skew, distort">Transform</button>
+      <span class="transform-options" id="transform-options" hidden>
+        <button type="button" data-transform-mode="free" title="Handles resize (Shift keeps proportions, Alt from centre). Ctrl+corner distorts, Ctrl+edge skews. Drag outside the box to rotate (Shift snaps 15°).">Free</button>
+        <button type="button" data-transform-mode="rotate" title="Any handle rotates around the centre (Shift snaps 15°)">Rotate</button>
+        <button type="button" data-transform-mode="skew" title="Edge handles slide their edge">Skew</button>
+        <button type="button" data-transform-mode="distort" title="Corner and edge handles move freely (perspective)">Distort</button>
+        <button type="button" data-action="reset-transform" title="Restore the layer's original size and orientation">Reset</button>
+      </span>
       <span class="toolbar-spacer"></span>
       <button type="button" data-action="zoom-to-fit" title="Fit the document in the window">Fit</button>
       <button type="button" data-action="zoom-actual" title="Zoom to 100%">100%</button>

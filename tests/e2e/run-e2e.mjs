@@ -159,6 +159,50 @@ async function main() {
     const redoneExport = await exportAndDecode(page, "drag-redone.png");
     check("Redo re-applies the drag", describeDifferences(redoneExport.pixels, expectedComposite, 64).length === 0);
 
+    // 2c. Transform tool: Shift+drag in the rotate zone snaps to exactly 90°.
+    //     Overlay occupies x 32..52, y 7..27 (centre 42,17). Clockwise 90°
+    //     sends source pixel (i, j) to document pixel (51 - j, 7 + i).
+    await page.keyboard.press("t");
+    await page.keyboard.down("Shift");
+    await page.mouse.move(documentOriginX + 62, documentOriginY + 17);
+    await page.mouse.down();
+    await page.mouse.move(documentOriginX + 55, documentOriginY + 30, { steps: 4 });
+    await page.mouse.move(documentOriginX + 42, documentOriginY + 37, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    const rotatedExport = await exportAndDecode(page, "rotated-90.png");
+    const rotatedExpected = new Uint8Array(baseExpected);
+    for (let sourceRow = 0; sourceRow < 20; sourceRow += 1) {
+      for (let sourceColumn = 0; sourceColumn < 20; sourceColumn += 1) {
+        const sourceIndex = (sourceRow * 20 + sourceColumn) * 4;
+        const targetIndex = ((7 + sourceColumn) * 64 + (51 - sourceRow)) * 4;
+        rotatedExpected.set(overlayExpected.subarray(sourceIndex, sourceIndex + 4), targetIndex);
+      }
+    }
+    const rotatedDifferences = describeDifferences(rotatedExport.pixels, rotatedExpected, 64);
+    check("Shift-rotate snaps to 90° and resamples exactly", rotatedDifferences.length === 0, rotatedDifferences.slice(0, 5).join("; "));
+
+    // 2d. Distort: Ctrl+drag the top-right corner; checked visually via screenshot,
+    //     and by confirming the layer outline actually changed shape.
+    await page.click('[data-transform-mode="distort"]');
+    await page.click('[data-action="zoom-actual"]');
+    const outlineBefore = await page.getAttribute(".layer-outline", "points");
+    const handleBox = await page.locator(".transform-handle").nth(2).boundingBox();
+    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handleBox.x + 12, handleBox.y - 6, { steps: 4 });
+    await page.mouse.up();
+    const outlineAfter = await page.getAttribute(".layer-outline", "points");
+    check("Distort mode moves a corner", outlineBefore !== outlineAfter, `${outlineBefore} -> ${outlineAfter}`);
+    await page.screenshot({ path: path.join(outputDirectory, "distorted.png"), clip: { x: viewportBounds.x + viewportBounds.width / 2 - 60, y: viewportBounds.y + viewportBounds.height / 2 - 50, width: 120, height: 100 } });
+
+    // Undo distort and rotation so later checks see the moved-but-untransformed overlay.
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Control+z");
+    const restoredExport = await exportAndDecode(page, "transform-undone.png");
+    check("undo restores the untransformed layer exactly", describeDifferences(restoredExport.pixels, expectedComposite, 64).length === 0);
+    await page.keyboard.press("v");
+
     // 3. Hiding the top layer removes it from the export.
     await page.click('.layer-item:first-child .visibility-toggle');
     const hiddenExport = await exportAndDecode(page, "top-hidden.png");
