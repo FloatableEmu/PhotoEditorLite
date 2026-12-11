@@ -44,6 +44,12 @@ function startApp(): void {
         moveDownButton: findPanelButton("layer-down"),
         deleteButton: findPanelButton("layer-delete"),
       },
+      assetPanel: {
+        chooseFolderButton: requireElement<HTMLButtonElement>("asset-choose-folder"),
+        folderLabel: requireElement<HTMLElement>("asset-folder-label"),
+        groupsContainer: requireElement<HTMLElement>("asset-groups"),
+        vectorSizeInput: requireElement<HTMLInputElement>("asset-vector-size"),
+      },
       statusBar: requireElement<HTMLElement>("status-bar"),
     });
   } catch (error) {

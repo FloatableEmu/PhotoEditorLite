@@ -19,6 +19,7 @@ import {
   type ViewTransform,
 } from "../render/view-transform";
 import type { ToolState } from "./tool-state";
+import { ASSET_DRAG_MIME_TYPE } from "./asset-panel";
 import {
   chooseCursorForTarget,
   classifyTransformPress,
@@ -74,6 +75,8 @@ export class ViewportController {
   /** Increments per drag so each drag is exactly one undo step. */
   private gestureSequence = 0;
   private readonly viewListeners = new Set<() => void>();
+  /** Handles assets dragged in from the Assets panel. */
+  private assetDropHandler: ((assetIndex: number, documentPoint: Point) => void) | null = null;
 
   /**
    * @param elements - DOM elements of the viewport.
@@ -203,7 +206,7 @@ export class ViewportController {
   }
 
   /** @returns Pointer position relative to the viewport, in CSS pixels. */
-  private getScreenPoint(event: PointerEvent | WheelEvent): Point {
+  private getScreenPoint(event: MouseEvent): Point {
     const bounds = this.elements.container.getBoundingClientRect();
     return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   }
@@ -412,11 +415,20 @@ export class ViewportController {
     });
   }
 
-  /** Accepts image files dragged in from the OS. */
+  /**
+   * Registers what happens when an asset is dropped from the Assets panel.
+   * @param handler - Receives the asset index and the drop point in document pixels.
+   */
+  setAssetDropHandler(handler: (assetIndex: number, documentPoint: Point) => void): void {
+    this.assetDropHandler = handler;
+  }
+
+  /** Accepts image files dragged in from the OS and assets from the Assets panel. */
   private attachDropHandlers(): void {
     const container = this.elements.container;
     container.addEventListener("dragover", (event) => {
-      if (event.dataTransfer?.types.includes("Files")) {
+      const dragTypes = event.dataTransfer?.types ?? [];
+      if (dragTypes.includes("Files") || dragTypes.includes(ASSET_DRAG_MIME_TYPE)) {
         event.preventDefault();
         container.classList.add("drag-over");
       }
@@ -424,6 +436,13 @@ export class ViewportController {
     container.addEventListener("dragleave", () => container.classList.remove("drag-over"));
     container.addEventListener("drop", (event) => {
       container.classList.remove("drag-over");
+      const assetIndexText = event.dataTransfer?.getData(ASSET_DRAG_MIME_TYPE);
+      if (assetIndexText && this.assetDropHandler) {
+        event.preventDefault();
+        const dropPoint = screenToDocument(this.view, this.getScreenPoint(event));
+        this.assetDropHandler(Number(assetIndexText), dropPoint);
+        return;
+      }
       const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
       if (droppedFiles.length > 0) {
         event.preventDefault();
