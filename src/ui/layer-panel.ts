@@ -19,6 +19,7 @@ import {
   listLayersTopFirst,
   moveLayerInStack,
   removeLayer,
+  resolveMergeSelection,
   setActiveLayer,
   setColorLayerColor,
   setLayerLocked,
@@ -35,6 +36,8 @@ export interface LayerPanelElements {
   readonly moveUpButton: HTMLButtonElement;
   readonly moveDownButton: HTMLButtonElement;
   readonly deleteButton: HTMLButtonElement;
+  /** Merges the selected layers, or the active layer down. */
+  readonly mergeButton: HTMLButtonElement;
   /** "⋯" button that opens the layer menu. */
   readonly menuButton: HTMLButtonElement;
   /** Menu holding one button per command (data-layer-command). */
@@ -49,12 +52,14 @@ export interface LayerPanelHooks {
   readonly createBlankLayer: () => void;
   /** Adds a colour layer above the active layer. */
   readonly createColorLayer: () => void;
+  /** Merges the given selection (see resolveMergeSelection) into one image layer. */
+  readonly mergeLayers: (selectedIds: readonly LayerId[]) => void;
   /** Explains why a command did nothing. */
   readonly showMessage: (message: string) => void;
 }
 
 /** Commands of the layer menu, as written in data-layer-command. */
-type LayerMenuCommand = "new-blank" | "new-color" | "change-color" | "toggle-lock" | "group" | "ungroup" | "delete";
+type LayerMenuCommand = "new-blank" | "new-color" | "change-color" | "toggle-lock" | "group" | "ungroup" | "merge" | "delete";
 
 /** Gap between the menu and the edge of the window, in CSS pixels. */
 const MENU_EDGE_MARGIN_PX = 4;
@@ -202,6 +207,8 @@ export class LayerPanel {
     const activeLayer = findLayerById(document, document.activeLayerId);
     this.elements.opacitySlider.disabled = !activeLayer;
     this.elements.deleteButton.disabled = !activeLayer;
+    this.elements.mergeButton.disabled = !this.canMerge(document);
+    this.elements.mergeButton.title = this.describeMergeAction();
     // A move that would change nothing (top or bottom of the whole stack) returns the same document.
     this.elements.moveUpButton.disabled = !activeLayer || moveLayerInStack(document, activeLayer.id, 1) === document;
     this.elements.moveDownButton.disabled = !activeLayer || moveLayerInStack(document, activeLayer.id, -1) === document;
@@ -236,7 +243,7 @@ export class LayerPanel {
   }
 
   /**
-   * Handles a click on a row's visibility, lock or collapse button.
+   * Handles a click on a row's visibility, lock or collapse button, or a colour swatch.
    * @returns True when the click was one of those.
    */
   private handleRowToggle(target: HTMLElement): boolean {
@@ -251,6 +258,13 @@ export class LayerPanel {
     const toggledLockId = target.closest<HTMLElement>("[data-toggle-lock]")?.dataset.toggleLock;
     if (toggledLockId) {
       this.toggleLock(toggledLockId);
+      return true;
+    }
+    const swatchLayerId = target.closest<HTMLElement>("[data-edit-color]")?.dataset.editColor;
+    if (swatchLayerId) {
+      // Clicking the swatch selects the colour layer and opens its picker.
+      this.selectLayer(swatchLayerId, false);
+      this.openColorPicker(swatchLayerId);
       return true;
     }
     const toggledCollapseId = target.closest<HTMLElement>("[data-toggle-collapse]")?.dataset.toggleCollapse;
@@ -310,6 +324,22 @@ export class LayerPanel {
     moveUpButton.addEventListener("click", () => this.applyToActiveLayer((document, layerId) => moveLayerInStack(document, layerId, 1)));
     moveDownButton.addEventListener("click", () => this.applyToActiveLayer((document, layerId) => moveLayerInStack(document, layerId, -1)));
     this.elements.deleteButton.addEventListener("click", () => this.deleteActiveLayer());
+    this.elements.mergeButton.addEventListener("click", () => this.mergeSelectedLayers());
+  }
+
+  /** @returns True when the selection has something to merge (two or more layers, or a layer below). */
+  private canMerge(document: ImageDocument): boolean {
+    return resolveMergeSelection(document, [...this.selectedLayerIds]).length >= 2;
+  }
+
+  /** @returns "Merge layers" for a multi-selection, otherwise "Merge down". */
+  private describeMergeAction(): string {
+    return this.selectedLayerIds.size > 1 ? "Merge layers" : "Merge down";
+  }
+
+  /** Merges the selection, or the active layer into the one below. */
+  mergeSelectedLayers(): void {
+    this.hooks.mergeLayers([...this.selectedLayerIds]);
   }
 
   /** Opens and closes the layer menu and runs its commands. */
@@ -380,6 +410,7 @@ export class LayerPanel {
       "toggle-lock": !!activeLayer,
       group: this.selectedLayerIds.size > 0,
       ungroup: activeLayer?.kind === "group",
+      merge: this.canMerge(document),
       delete: !!activeLayer,
     };
     for (const commandButton of this.elements.menu.querySelectorAll<HTMLButtonElement>("[data-layer-command]")) {
@@ -387,6 +418,9 @@ export class LayerPanel {
       commandButton.disabled = !commandEnabled[command];
       if (command === "toggle-lock") {
         commandButton.textContent = activeLayer?.locked ? "Unlock" : "Lock";
+      }
+      if (command === "merge") {
+        commandButton.textContent = this.describeMergeAction();
       }
     }
   }
@@ -396,7 +430,12 @@ export class LayerPanel {
     const commandActions: Record<LayerMenuCommand, () => void> = {
       "new-blank": () => this.hooks.createBlankLayer(),
       "new-color": () => this.hooks.createColorLayer(),
-      "change-color": () => this.openColorPickerForActiveLayer(),
+      "change-color": () => {
+        const activeLayerId = this.store.getDocument().activeLayerId;
+        if (activeLayerId) {
+          this.openColorPicker(activeLayerId);
+        }
+      },
       "toggle-lock": () => {
         const activeLayerId = this.store.getDocument().activeLayerId;
         if (activeLayerId) {
@@ -405,6 +444,7 @@ export class LayerPanel {
       },
       group: () => this.groupSelectedLayers(),
       ungroup: () => this.ungroupActiveLayer(),
+      merge: () => this.mergeSelectedLayers(),
       delete: () => this.deleteActiveLayer(),
     };
     commandActions[command]();
@@ -452,10 +492,13 @@ export class LayerPanel {
     this.store.applyChange((currentDocument) => removeLayer(currentDocument, activeLayerId));
   }
 
-  /** Opens the colour picker on the active colour layer's colour. */
-  private openColorPickerForActiveLayer(): void {
+  /**
+   * Opens the colour picker on a colour layer's colour (from the menu or its swatch).
+   * @param layerId - Colour layer to edit; anything else is ignored.
+   */
+  private openColorPicker(layerId: LayerId): void {
     const document = this.store.getDocument();
-    const activeLayer = findLayerById(document, document.activeLayerId);
+    const activeLayer = findLayerById(document, layerId);
     if (activeLayer?.kind !== "color") {
       return;
     }
@@ -531,15 +574,20 @@ function createRowButton(className: string, label: string, title: string): HTMLB
   return button;
 }
 
-/** @returns A small icon telling image, colour and group layers apart. */
+/**
+ * @returns A small icon telling image, colour and group layers apart. A
+ * colour layer's icon is a swatch button that opens its colour picker.
+ */
 function createKindIcon(node: LayerNode): HTMLElement {
+  if (node.kind === "color") {
+    const swatch = createRowButton("layer-kind-icon color-swatch", "", "Change colour");
+    swatch.style.background = formatHexColor(node.color);
+    swatch.dataset.editColor = node.id;
+    return swatch;
+  }
   const icon = window.document.createElement("span");
   icon.className = "layer-kind-icon";
-  if (node.kind === "color") {
-    icon.classList.add("color-swatch");
-    icon.style.background = formatHexColor(node.color);
-    icon.title = "Colour layer";
-  } else if (node.kind === "group") {
+  if (node.kind === "group") {
     icon.classList.add("group-icon");
     icon.textContent = "📁";
     icon.title = "Group";

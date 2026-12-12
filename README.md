@@ -75,13 +75,17 @@ Click **Export…** or press **Ctrl+E**, pick a format, then choose where to sav
 Open it with the **⋯** button at the top of the Layers panel, or right-click a layer.
 
 - **New blank layer**: a transparent layer the size of the canvas, placed above the selected layer. Use the Paint Bucket on it.
-- **New colour layer**: a layer of one colour that always covers the whole canvas, even after the canvas is resized. It starts with the Paint Bucket colour. **Change colour…** edits it at any time. Colour layers can't be moved, transformed, cropped or filled, and clicks on the canvas pass through them, so the layers below stay easy to pick. Select a colour layer in the Layers panel.
+- **New colour layer**: a layer of one colour that always covers the whole canvas, even after the canvas is resized. It starts with the Paint Bucket colour. **Change colour…** edits it at any time. Colour layers can't be moved, transformed, cropped or filled. They cover the whole canvas, so a click on the canvas selects them; to reach a layer below, select it in the Layers panel or hide the colour layer. Click a colour layer's swatch in the panel to change its colour.
 - **Lock / Unlock** (or the padlock on each row): a locked layer can't be moved, transformed, cropped, filled or deleted. Locking a group locks everything in it. A group can't be deleted while anything inside it is locked.
 - **Group layers** (**Ctrl+G**): **Ctrl+click** layers in the panel to pick several, then group them. Groups can hold other groups.
   - A group acts as one layer. A click on the canvas selects the whole group, and dragging or transforming moves all its layers together. To work on one layer inside a group, select it in the Layers panel first.
   - Group visibility and opacity apply to the whole group. With opacity below 100%, the group is flattened first and then faded, so overlapping layers inside it don't show through each other (Photoshop does the same).
   - The ▾ arrow collapses a group in the panel. ▲ and ▼ move a layer into and out of groups.
 - **Ungroup** (**Ctrl+Shift+G**): puts the group's layers back in its place.
+- **Merge layers** (also the **Merge** button under the Layers list): with several layers Ctrl+clicked, merges them into one image layer. With one layer selected it becomes **Merge down**, merging it into the layer directly below.
+  - The result keeps everything the layers draw, including parts past the canvas edge, and takes the name and stack position of the topmost merged layer.
+  - Colour layers and groups are flattened as they look (a colour layer stops being live). Hidden layers are dropped. Lock doesn't block a merge, and the result is unlocked.
+  - Merging is permanent pixel work: rotated, skewed or distorted layers are resampled into the result. It is one undo step.
 
 ## Tool bar
 

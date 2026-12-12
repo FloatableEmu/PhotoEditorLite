@@ -8,6 +8,7 @@ import { DocumentStore } from "./document/document-store";
 import {
   createColorLayer,
   createEmptyDocument,
+  forEachLayerNode,
   createImageLayer,
   findLayerById,
   type ImageDocument,
@@ -16,7 +17,10 @@ import {
 } from "./document/document-model";
 import {
   addLayerOnTop,
+  computeLayerBounds,
   countDrawableLayers,
+  replaceWithMergedLayer,
+  resolveMergeSelection,
   createNextLayerName,
   insertLayerAbove,
   isLayerEffectivelyLocked,
@@ -119,6 +123,7 @@ export class PhotoshopLiteApp {
     this.layerPanel = new LayerPanel(elements.layerPanel, this.store, {
       createBlankLayer: () => this.addBlankLayer(),
       createColorLayer: () => this.addColorLayer(),
+      mergeLayers: (selectedIds) => this.mergeLayers(selectedIds),
       showMessage: (message) => this.statusBar.showMessage(message, "warning"),
     });
     this.viewport = new ViewportController(elements.viewport, this.store, this.renderer, this.toolState, (droppedFiles) =>
@@ -324,6 +329,77 @@ export class PhotoshopLiteApp {
     this.store.applyChange((document) =>
       insertLayerAbove(document, createColorLayer(createNextLayerName(document, "Colour Fill"), startColor), document.activeLayerId),
     );
+  }
+
+  /**
+   * Merges the selected layers (or the active layer into the one below) into
+   * one image layer, as one undo step. The result covers everything the
+   * merged layers draw, including parts past the canvas edge. Colour layers
+   * and groups are flattened as they look; hidden layers are dropped.
+   * Locked layers do not block a merge; the result is unlocked.
+   * @param selectedIds - Layers selected in the Layers panel.
+   */
+  private mergeLayers(selectedIds: readonly string[]): void {
+    const document = this.store.getDocument();
+    const mergedNodes = resolveMergeSelection(document, selectedIds);
+    if (mergedNodes.length < 2) {
+      this.statusBar.showMessage("Select two or more layers to merge, or a layer with another layer below it.", "warning");
+      return;
+    }
+    const mergeRegion = this.computeMergeRegion(document, mergedNodes);
+    const topNode = mergedNodes[mergedNodes.length - 1]!;
+    try {
+      const pixelSourceId = this.allocatePixelSourceId();
+      if (mergeRegion) {
+        if (mergeRegion.width > this.renderer.maxTextureSize || mergeRegion.height > this.renderer.maxTextureSize) {
+          throw new Error(`the result (${mergeRegion.width} × ${mergeRegion.height} px) is larger than the GPU limit of ${this.renderer.maxTextureSize}px`);
+        }
+        // Render only the merged layers, in their stack order, as their own document.
+        const mergeDocument: ImageDocument = { ...document, layers: mergedNodes, activeLayerId: null };
+        const mergedPixels = this.renderer.renderRegionToStraightRgba(mergeDocument, mergeRegion);
+        this.renderer.uploadRgbaBytes(pixelSourceId, mergeRegion.width, mergeRegion.height, mergedPixels);
+      } else {
+        // Everything merged was hidden: the result is an empty 1×1 layer.
+        this.renderer.createTransparentPixelSource(pixelSourceId, 1, 1);
+      }
+      const resultRegion = mergeRegion ?? { x: 0, y: 0, width: 1, height: 1 };
+      const mergedLayer = createImageLayer({
+        name: topNode.name,
+        pixelSourceId,
+        sourceWidth: resultRegion.width,
+        sourceHeight: resultRegion.height,
+        positionX: resultRegion.x,
+        positionY: resultRegion.y,
+      });
+      this.store.applyChange((currentDocument) => replaceWithMergedLayer(currentDocument, mergedNodes, mergedLayer));
+      this.statusBar.showMessage(`Merged ${mergedNodes.length} layers into "${topNode.name}".`);
+    } catch (error) {
+      this.statusBar.showMessage(`Merge failed: ${describeError(error)}`, "error");
+    }
+  }
+
+  /**
+   * @param document - Current document.
+   * @param mergedNodes - Layers being merged.
+   * @returns The whole-pixel bounds of everything visible among them, or null when nothing is visible.
+   */
+  private computeMergeRegion(document: ImageDocument, mergedNodes: readonly LayerNode[]): Rect | null {
+    const visibleBounds: Rect[] = [];
+    forEachLayerNode(mergedNodes, (node, ancestors) => {
+      const isDrawn = [node, ...ancestors].every((layer) => layer.visible && layer.opacity > 0);
+      const bounds = isDrawn && node.kind !== "group" ? computeLayerBounds(document, node) : null;
+      if (bounds) {
+        visibleBounds.push(bounds);
+      }
+    });
+    if (visibleBounds.length === 0) {
+      return null;
+    }
+    const left = Math.min(...visibleBounds.map((bounds) => bounds.x));
+    const top = Math.min(...visibleBounds.map((bounds) => bounds.y));
+    const right = Math.max(...visibleBounds.map((bounds) => bounds.x + bounds.width));
+    const bottom = Math.max(...visibleBounds.map((bounds) => bounds.y + bounds.height));
+    return roundRectOutward({ x: left, y: top, width: right - left, height: bottom - top });
   }
 
   /**

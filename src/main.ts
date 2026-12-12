@@ -45,6 +45,7 @@ function startApp(): void {
         moveUpButton: findPanelButton("layer-up"),
         moveDownButton: findPanelButton("layer-down"),
         deleteButton: findPanelButton("layer-delete"),
+        mergeButton: findPanelButton("layer-merge"),
         menuButton: requireElement<HTMLButtonElement>("layer-menu-button"),
         menu: requireElement<HTMLElement>("layer-menu"),
         colorInput: requireElement<HTMLInputElement>("layer-color-input"),
