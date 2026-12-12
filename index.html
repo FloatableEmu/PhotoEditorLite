@@ -162,6 +162,34 @@
         </div>
       </form>
     </dialog>
+    <!-- Shared colour popover: every colour swatch opens it (see src/ui/color-popover.ts). -->
+    <div class="color-popover" id="color-popover" role="dialog" aria-label="Choose a colour" hidden>
+      <div class="color-popover-row">
+        <span class="color-popover-current" data-role="current"></span>
+        <label title="Type a colour like #FFA500 and press Enter">Hex <input type="text" data-role="hex" maxlength="7" spellcheck="false" autocomplete="off" /></label>
+        <button type="button" data-role="more" title="Open the system colour picker for an exact colour">More colours…</button>
+      </div>
+      <h3>Recent</h3>
+      <div class="color-swatch-row" data-role="recent"></div>
+      <div class="color-popover-row">
+        <select data-role="palette-select" aria-label="Palette"></select>
+        <input type="text" data-role="palette-name" aria-label="Palette name" spellcheck="false" hidden />
+        <button type="button" class="color-popover-menu-button" data-role="palette-menu-button" title="Palette menu" aria-haspopup="menu">⋯</button>
+      </div>
+      <div class="color-swatch-grid" data-role="palette-swatches" title="Right-click a swatch to replace or remove it; drag to reorder"></div>
+      <div class="layer-menu color-popover-menu" data-role="palette-menu" role="menu" hidden>
+        <button type="button" role="menuitem" data-palette-command="new">New palette</button>
+        <button type="button" role="menuitem" data-palette-command="duplicate">Duplicate palette</button>
+        <button type="button" role="menuitem" data-palette-command="rename">Rename palette</button>
+        <button type="button" role="menuitem" data-palette-command="reset">Reset to default</button>
+        <hr />
+        <button type="button" role="menuitem" data-palette-command="delete">Delete palette</button>
+      </div>
+      <div class="layer-menu color-popover-menu" data-role="swatch-menu" role="menu" hidden>
+        <button type="button" role="menuitem" data-swatch-command="replace">Replace with current colour</button>
+        <button type="button" role="menuitem" data-swatch-command="remove">Remove</button>
+      </div>
+    </div>
     <input type="file" id="fallback-file-input" accept="image/png,image/jpeg,image/webp" multiple hidden />
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -728,6 +728,153 @@ async function main() {
     check("undo brings the merged layers back", unmergedRowCount === 2, `${unmergedRowCount} rows`);
     await mergePage.close();
 
+    // 9. Shared colour popover: recent colours and palettes.
+    const colourPage = await browser.newPage({ viewport: { width: 1000, height: 700 }, acceptDownloads: true });
+    colourPage.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
+    colourPage.on("pageerror", (error) => consoleErrors.push(error.message));
+    await colourPage.goto(`http://localhost:${previewPort}/`);
+    await importFixture(colourPage, "base.png", 1);
+    await colourPage.click('[data-tool="fill"]');
+    const popoverIsOpen = () => colourPage.$eval("#color-popover", (popover) => !popover.hidden);
+    const recentColours = () => colourPage.$$eval('#color-popover [data-role="recent"] [data-color]', (swatches) => swatches.map((swatch) => swatch.dataset.color));
+    const paletteColours = () => colourPage.$$eval('#color-popover [data-role="palette-swatches"] [data-color]', (swatches) => swatches.map((swatch) => swatch.dataset.color));
+    const pickPaletteSwatch = (hex) => colourPage.click(`#color-popover [data-role="palette-swatches"] [data-color="${hex}"]`);
+    const runPaletteCommand = async (command) => {
+      await colourPage.click('#color-popover [data-role="palette-menu-button"]');
+      await colourPage.click(`#color-popover [data-palette-command="${command}"]`);
+    };
+
+    // 9a. The Paint Bucket swatch opens the popover; empty Recent shows white and black; default palette in order.
+    await colourPage.click("#fill-color");
+    const firstRecent = await recentColours();
+    const defaultPalette = await paletteColours();
+    check(
+      "colour swatch opens the popover with white + black recent placeholders and the default palette",
+      (await popoverIsOpen()) &&
+        firstRecent.join(",") === "#FFFFFF,#000000" &&
+        defaultPalette.join(",") === "#FF0000,#00FF00,#0000FF,#FFFF00,#00FFFF,#FF00FF,#FFA500,#800080,#FFFFFF,#000000",
+      `${firstRecent.join(",")} | ${defaultPalette.join(",")}`,
+    );
+
+    // 9b. Picking a palette swatch sets the colour, closes the popover and records it as recent.
+    await pickPaletteSwatch("#FFA500");
+    const fillAfterPick = await colourPage.inputValue("#fill-color");
+    const closedAfterPick = !(await popoverIsOpen());
+    await colourPage.click("#fill-color");
+    await colourPage.fill('#color-popover [data-role="hex"]', "00ff00");
+    await colourPage.press('#color-popover [data-role="hex"]', "Enter");
+    await colourPage.click("#fill-color");
+    await pickPaletteSwatch("#FFA500");
+    await colourPage.click("#fill-color");
+    const recentAfterRepeat = await recentColours();
+    check(
+      "picks go to the front of Recent and a repeated colour moves instead of duplicating",
+      fillAfterPick === "#ffa500" && closedAfterPick && recentAfterRepeat.join(",") === "#FFA500,#00FF00",
+      `${fillAfterPick} closed=${closedAfterPick} recent=${recentAfterRepeat.join(",")}`,
+    );
+    await colourPage.keyboard.press("Escape");
+    const layerCountAfterEscape = await colourPage.locator(".layer-item").count();
+    check("Escape closes the popover without other effects", !(await popoverIsOpen()) && layerCountAfterEscape === 1);
+
+    // 9c. The JPG background swatch shares the same Recent list and works inside the modal dialog.
+    await colourPage.click('[data-action="export"]');
+    await colourPage.check('#export-dialog input[name="export-format"][value="jpg"]');
+    await colourPage.click('#export-dialog [data-role="jpeg-background"]');
+    const popoverInDialog = await colourPage.$eval("#color-popover", (popover) => popover.closest("dialog")?.id ?? "");
+    const recentInDialog = await recentColours();
+    await pickPaletteSwatch("#0000FF");
+    const backgroundAfterPick = await colourPage.inputValue('#export-dialog [data-role="jpeg-background"]');
+    await colourPage.click('#export-dialog [data-role="jpeg-background"]');
+    await colourPage.keyboard.press("Escape");
+    const dialogStillOpen = await colourPage.$eval("#export-dialog", (dialog) => dialog.open);
+    check(
+      "JPG background uses the same popover and Recent list; Escape closes only the popover",
+      popoverInDialog === "export-dialog" && recentInDialog.join(",") === "#FFA500,#00FF00" && backgroundAfterPick === "#0000ff" && dialogStillOpen,
+      `${popoverInDialog} ${recentInDialog.join(",")} ${backgroundAfterPick} dialogOpen=${dialogStillOpen}`,
+    );
+    await colourPage.click('#export-dialog [data-role="cancel"]');
+
+    // 9d. Palettes: new (starts with the current colour, then rename), add, remove, reorder.
+    await colourPage.click("#fill-color");
+    await runPaletteCommand("new");
+    await colourPage.fill('#color-popover [data-role="palette-name"]', "Mine");
+    await colourPage.press('#color-popover [data-role="palette-name"]', "Enter");
+    const newPaletteName = await colourPage.$eval('#color-popover [data-role="palette-select"]', (select) => select.selectedOptions[0]?.textContent);
+    const newPaletteColours = await paletteColours();
+    await colourPage.fill('#color-popover [data-role="hex"]', "#123456");
+    await colourPage.press('#color-popover [data-role="hex"]', "Enter");
+    await colourPage.click("#fill-color");
+    await colourPage.click('#color-popover [data-role="add-color"]');
+    const afterAdd = await paletteColours();
+    await colourPage.dragAndDrop('#color-popover [data-swatch-index="1"]', '#color-popover [data-swatch-index="0"]');
+    const afterReorder = await paletteColours();
+    await colourPage.click('#color-popover [data-swatch-index="0"]', { button: "right" });
+    await colourPage.click('#color-popover [data-swatch-command="remove"]');
+    const afterRemove = await paletteColours();
+    await colourPage.click('#color-popover [data-swatch-index="0"]', { button: "right" });
+    const removeDisabledAtOne = await colourPage.$eval('#color-popover [data-swatch-command="remove"]', (button) => button.disabled);
+    await colourPage.keyboard.press("Escape");
+    check(
+      "new palette starts with the current colour; add, reorder and remove work; the last colour cannot be removed",
+      newPaletteName === "Mine" &&
+        newPaletteColours.join(",") === "#FFA500" &&
+        afterAdd.join(",") === "#FFA500,#123456" &&
+        afterReorder.join(",") === "#123456,#FFA500" &&
+        afterRemove.join(",") === "#FFA500" &&
+        removeDisabledAtOne,
+      `${newPaletteName}: ${newPaletteColours} -> ${afterAdd} -> ${afterReorder} -> ${afterRemove}; removeDisabled=${removeDisabledAtOne}`,
+    );
+
+    // 9e. At most 10 palettes; the default palette cannot be deleted.
+    for (let paletteCount = 2; paletteCount < 10; paletteCount += 1) {
+      await runPaletteCommand("duplicate");
+      await colourPage.press('#color-popover [data-role="palette-name"]', "Enter");
+    }
+    const paletteCount = await colourPage.$$eval('#color-popover [data-role="palette-select"] option', (options) => options.length);
+    await colourPage.click('#color-popover [data-role="palette-menu-button"]');
+    const newDisabledAtLimit = await colourPage.$eval('#color-popover [data-palette-command="new"]', (button) => button.disabled);
+    await colourPage.keyboard.press("Escape");
+    await colourPage.selectOption('#color-popover [data-role="palette-select"]', "default");
+    await colourPage.click('#color-popover [data-role="palette-menu-button"]');
+    const defaultDeleteDisabled = await colourPage.$eval('#color-popover [data-palette-command="delete"]', (button) => button.disabled);
+    await colourPage.keyboard.press("Escape");
+    await colourPage.keyboard.press("Escape");
+    check("palettes stop at 10 and the default palette cannot be deleted", paletteCount === 10 && newDisabledAtLimit && defaultDeleteDisabled, `${paletteCount} palettes`);
+
+    // 9f. A colour layer's swatch opens the same popover; a pick recolours the layer in one undo step and counts as recent.
+    await colourPage.click("#layer-menu-button");
+    await colourPage.click('#layer-menu [data-layer-command="new-color"]');
+    await colourPage.click(".layer-item .color-swatch");
+    const layerPopoverOpen = await popoverIsOpen();
+    await pickPaletteSwatch("#FF00FF");
+    const magentaLayerExport = await exportAndDecode(colourPage, "colour-popover-layer.png");
+    const magentaEverywhere = magentaLayerExport.pixels.every((value, index) => value === [255, 0, 255, 255][index % 4]);
+    await colourPage.keyboard.press("Control+z");
+    const undoneLayerExport = await exportAndDecode(colourPage, "colour-popover-layer-undone.png");
+    // New colour layers start with the Paint Bucket colour, #123456 since 9d.
+    const undoneToStartColour = undoneLayerExport.pixels.every((value, index) => value === [0x12, 0x34, 0x56, 255][index % 4]);
+    await colourPage.click("#fill-color");
+    const recentAfterLayer = await recentColours();
+    await colourPage.keyboard.press("Escape");
+    check(
+      "colour layer swatch opens the popover; a pick recolours it, undoes in one step and is recorded as recent",
+      layerPopoverOpen && magentaEverywhere && undoneToStartColour && recentAfterLayer[0] === "#FF00FF",
+      `open=${layerPopoverOpen} magenta=${magentaEverywhere} undone=${undoneToStartColour} recent=${recentAfterLayer.join(",")}`,
+    );
+
+    // 9g. Recent colours and palettes survive a restart.
+    await colourPage.reload();
+    await colourPage.click('[data-tool="fill"]');
+    await colourPage.click("#fill-color");
+    const recentAfterReload = await recentColours();
+    const paletteCountAfterReload = await colourPage.$$eval('#color-popover [data-role="palette-select"] option', (options) => options.length);
+    check(
+      "recent colours and palettes are saved",
+      recentAfterReload.join(",") === recentAfterLayer.join(",") && paletteCountAfterReload === 10,
+      `${recentAfterReload.join(",")} ${paletteCountAfterReload}`,
+    );
+    await colourPage.close();
+
     check("no console errors", consoleErrors.length === 0, consoleErrors.join(" | "));
   } finally {
     await browser.close();
