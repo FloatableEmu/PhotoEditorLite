@@ -75,7 +75,7 @@ Click **Export…** or press **Ctrl+E**, pick a format, then choose where to sav
 Open it with the **⋯** button at the top of the Layers panel, or right-click a layer.
 
 - **New blank layer**: a transparent layer the size of the canvas, placed above the selected layer. Use the Paint Bucket on it.
-- **New colour layer**: a layer of one colour that always covers the whole canvas, even after the canvas is resized. It starts with the Paint Bucket colour. **Change colour…** edits it at any time. Colour layers can't be moved, transformed, cropped or filled, and clicks on the canvas pass through them, so the layers below stay easy to pick. Select a colour layer in the Layers panel.
+- **New colour layer**: a layer of one colour that always covers the whole canvas, even after the canvas is resized. It starts with the Paint Bucket colour. **Change colour…** edits it at any time. Colour layers can't be moved, transformed, cropped or filled. They cover the whole canvas, so a click on the canvas selects them; to reach a layer below, select it in the Layers panel or hide the colour layer. Click a colour layer's swatch in the panel to change its colour.
 - **Lock / Unlock** (or the padlock on each row): a locked layer can't be moved, transformed, cropped, filled or deleted. Locking a group locks everything in it. A group can't be deleted while anything inside it is locked.
 - **Group layers** (**Ctrl+G**): **Ctrl+click** layers in the panel to pick several, then group them. Groups can hold other groups.
   - A group acts as one layer. A click on the canvas selects the whole group, and dragging or transforming moves all its layers together. To work on one layer inside a group, select it in the Layers panel first.

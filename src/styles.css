@@ -43,6 +43,8 @@ button:disabled { opacity: 0.4; cursor: default; }
 .layer-item .collapse-spacer { flex: none; width: 18px; }
 .layer-item .layer-kind-icon { flex: none; width: 14px; height: 14px; border: 1px solid #888; border-radius: 2px; font-size: 11px; line-height: 12px; text-align: center; }
 .layer-item .layer-kind-icon.group-icon { border: none; }
+.layer-item .layer-kind-icon.color-swatch { padding: 0; cursor: pointer; }
+.layer-item .layer-kind-icon.color-swatch:hover { outline: 1px solid var(--accent); }
 .layer-item .lock-toggle { width: 24px; padding: 2px; opacity: 0.35; }
 .layer-item .lock-toggle.locked { opacity: 1; }
 .layer-panel-header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); }

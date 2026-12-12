@@ -233,8 +233,7 @@ export function getLayerTransformQuad(document: ImageDocument, node: LayerNode):
 }
 
 /**
- * Finds the topmost visible image layer under a point (colour layers are
- * selected from the Layers panel instead).
+ * Finds the topmost visible leaf (image or colour layer) under a point.
  * Hit testing uses outlines, not per-pixel alpha. Hidden groups hide their members.
  * @param document - Document to search.
  * @param documentPoint - Point in document pixels.
@@ -254,9 +253,13 @@ export function findTopmostLayerAtPoint(document: ImageDocument, documentPoint: 
         }
         continue;
       }
-      // Colour layers are skipped: they cover the whole canvas and cannot be moved,
-      // so letting them catch clicks would hide every layer below from the canvas.
-      if (node.kind === "image" && isPointInsideQuad(node.cornerQuad, documentPoint)) {
+      // Colour layers cover the whole canvas, so they catch every click inside it.
+      // Layers below are picked in the Layers panel, or by hiding the colour layer.
+      const isHit =
+        node.kind === "image"
+          ? isPointInsideQuad(node.cornerQuad, documentPoint)
+          : documentPoint.x >= 0 && documentPoint.y >= 0 && documentPoint.x < document.widthPx && documentPoint.y < document.heightPx;
+      if (isHit) {
         return node;
       }
     }

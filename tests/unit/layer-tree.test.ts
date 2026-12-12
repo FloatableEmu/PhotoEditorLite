@@ -188,10 +188,12 @@ describe("colour layers", () => {
     expect(findLayerById(recoloured, colorLayer.id)).toMatchObject({ color: { red: 255, green: 128 } });
   });
 
-  it("never catch canvas clicks, so layers below stay selectable", () => {
+  it("catch canvas clicks inside the canvas, so they hide the layers below from clicks", () => {
     const document = buildDocument([makeImage("a"), createColorLayer("Fill", RED)]);
-    expect(findTopmostLayerAtPoint(document, { x: 5, y: 5 })?.name).toBe("a");
-    expect(findTopmostLayerAtPoint(document, { x: 50, y: 50 })).toBeUndefined();
+    expect(findTopmostLayerAtPoint(document, { x: 5, y: 5 })?.name).toBe("Fill");
+    expect(findTopmostLayerAtPoint(document, { x: 150, y: 50 })).toBeUndefined();
+    const hidden = setLayerVisibility(document, findByName(document, "Fill").id, false);
+    expect(findTopmostLayerAtPoint(hidden, { x: 5, y: 5 })?.name).toBe("a");
   });
 
   it("are not moved with their group", () => {

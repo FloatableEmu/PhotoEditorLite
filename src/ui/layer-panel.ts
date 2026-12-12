@@ -236,7 +236,7 @@ export class LayerPanel {
   }
 
   /**
-   * Handles a click on a row's visibility, lock or collapse button.
+   * Handles a click on a row's visibility, lock or collapse button, or a colour swatch.
    * @returns True when the click was one of those.
    */
   private handleRowToggle(target: HTMLElement): boolean {
@@ -251,6 +251,13 @@ export class LayerPanel {
     const toggledLockId = target.closest<HTMLElement>("[data-toggle-lock]")?.dataset.toggleLock;
     if (toggledLockId) {
       this.toggleLock(toggledLockId);
+      return true;
+    }
+    const swatchLayerId = target.closest<HTMLElement>("[data-edit-color]")?.dataset.editColor;
+    if (swatchLayerId) {
+      // Clicking the swatch selects the colour layer and opens its picker.
+      this.selectLayer(swatchLayerId, false);
+      this.openColorPicker(swatchLayerId);
       return true;
     }
     const toggledCollapseId = target.closest<HTMLElement>("[data-toggle-collapse]")?.dataset.toggleCollapse;
@@ -396,7 +403,12 @@ export class LayerPanel {
     const commandActions: Record<LayerMenuCommand, () => void> = {
       "new-blank": () => this.hooks.createBlankLayer(),
       "new-color": () => this.hooks.createColorLayer(),
-      "change-color": () => this.openColorPickerForActiveLayer(),
+      "change-color": () => {
+        const activeLayerId = this.store.getDocument().activeLayerId;
+        if (activeLayerId) {
+          this.openColorPicker(activeLayerId);
+        }
+      },
       "toggle-lock": () => {
         const activeLayerId = this.store.getDocument().activeLayerId;
         if (activeLayerId) {
@@ -452,10 +464,13 @@ export class LayerPanel {
     this.store.applyChange((currentDocument) => removeLayer(currentDocument, activeLayerId));
   }
 
-  /** Opens the colour picker on the active colour layer's colour. */
-  private openColorPickerForActiveLayer(): void {
+  /**
+   * Opens the colour picker on a colour layer's colour (from the menu or its swatch).
+   * @param layerId - Colour layer to edit; anything else is ignored.
+   */
+  private openColorPicker(layerId: LayerId): void {
     const document = this.store.getDocument();
-    const activeLayer = findLayerById(document, document.activeLayerId);
+    const activeLayer = findLayerById(document, layerId);
     if (activeLayer?.kind !== "color") {
       return;
     }
@@ -531,15 +546,20 @@ function createRowButton(className: string, label: string, title: string): HTMLB
   return button;
 }
 
-/** @returns A small icon telling image, colour and group layers apart. */
+/**
+ * @returns A small icon telling image, colour and group layers apart. A
+ * colour layer's icon is a swatch button that opens its colour picker.
+ */
 function createKindIcon(node: LayerNode): HTMLElement {
+  if (node.kind === "color") {
+    const swatch = createRowButton("layer-kind-icon color-swatch", "", "Change colour");
+    swatch.style.background = formatHexColor(node.color);
+    swatch.dataset.editColor = node.id;
+    return swatch;
+  }
   const icon = window.document.createElement("span");
   icon.className = "layer-kind-icon";
-  if (node.kind === "color") {
-    icon.classList.add("color-swatch");
-    icon.style.background = formatHexColor(node.color);
-    icon.title = "Colour layer";
-  } else if (node.kind === "group") {
+  if (node.kind === "group") {
     icon.classList.add("group-icon");
     icon.textContent = "📁";
     icon.title = "Group";

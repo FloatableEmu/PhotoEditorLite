@@ -655,6 +655,24 @@ async function main() {
       allPixelsAre(recolouredExport, [0, 0, 255, 255]) && allPixelsAre(restoredColorExport, [0, 255, 0, 255]),
     );
 
+    // 7f2. Clicking the swatch in the panel also opens the picker.
+    await layerPage.click(".layer-item .color-swatch");
+    await layerPage.evaluate(() => {
+      const colorInput = document.querySelector("#layer-color-input");
+      colorInput.value = "#ff00ff";
+      colorInput.dispatchEvent(new Event("input", { bubbles: true }));
+      colorInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const swatchExport = await exportAndDecode(layerPage, "colour-layer-swatch.png");
+    check("clicking a colour layer's swatch edits its colour", allPixelsAre(swatchExport, [255, 0, 255, 255]));
+    await layerPage.keyboard.press("Control+z");
+
+    // 7f3. A colour layer on top catches canvas clicks: clicking the canvas selects it, not the group below.
+    await layerPage.click(".layer-item:nth-child(2) .layer-name");
+    await layerPage.mouse.click(layerOriginX + 5, layerOriginY + 5);
+    const clickedKind = await layerPage.$eval(".layer-item.active", (row) => row.dataset.layerKind);
+    check("a canvas click on a colour layer selects it", clickedKind === "color", clickedKind);
+
     // 7g. A new blank layer is transparent and canvas-sized: the export does not change.
     await runLayerMenuCommand("new-blank");
     await layerPage.waitForFunction(() => document.querySelectorAll(".layer-item").length === 5);
