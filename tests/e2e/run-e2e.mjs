@@ -681,6 +681,53 @@ async function main() {
     check("a new blank layer is transparent", blankLayerName === "Layer 1" && allPixelsAre(blankExport, [0, 255, 0, 255]), blankLayerName);
     await layerPage.close();
 
+    // 8. Merge down keeps the pixels that hang past the canvas edge.
+    const mergePage = await browser.newPage({ viewport: { width: 1000, height: 700 }, acceptDownloads: true });
+    mergePage.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
+    mergePage.on("pageerror", (error) => consoleErrors.push(error.message));
+    await mergePage.goto(`http://localhost:${previewPort}/`);
+    await importFixture(mergePage, "base.png", 1);
+    await importFixture(mergePage, "overlay.png", 2);
+    const mergeViewport = await mergePage.locator("#viewport").boundingBox();
+    const mergeOriginX = mergeViewport.x + Math.round((mergeViewport.width - 64) / 2);
+    const mergeOriginY = mergeViewport.y + Math.round((mergeViewport.height - 48) / 2);
+    const dragMergePage = async (documentX, documentY, deltaX) => {
+      await mergePage.mouse.move(mergeOriginX + documentX, mergeOriginY + documentY);
+      await mergePage.mouse.down();
+      await mergePage.mouse.move(mergeOriginX + documentX + deltaX, mergeOriginY + documentY, { steps: 4 });
+      await mergePage.mouse.up();
+    };
+    // Overlay moves to x 62..82, past the right edge (64).
+    await dragMergePage(32, 24, 40);
+    await mergePage.click('[data-action="layer-merge"]');
+    await mergePage.waitForFunction(() => document.querySelectorAll(".layer-item").length === 1);
+    const mergedName = await mergePage.textContent(".layer-item .layer-name");
+    // Drag the merged layer 40 px left: the part that was off-canvas must come back intact.
+    await dragMergePage(10, 10, -40);
+    const mergedExport = await exportAndDecode(mergePage, "merged-down.png");
+    const wideWidth = 104;
+    const wideBase = new Uint8Array(wideWidth * 48 * 4);
+    for (let rowIndex = 0; rowIndex < 48; rowIndex += 1) {
+      wideBase.set(baseExpected.subarray(rowIndex * 64 * 4, (rowIndex + 1) * 64 * 4), rowIndex * wideWidth * 4);
+    }
+    const wideComposite = compositeOpaque(wideBase, wideWidth, overlayExpected, 20, 20, 62, 14);
+    const mergedExpected = new Uint8Array(64 * 48 * 4);
+    for (let rowIndex = 0; rowIndex < 48; rowIndex += 1) {
+      const sourceStart = (rowIndex * wideWidth + 40) * 4;
+      mergedExpected.set(wideComposite.subarray(sourceStart, sourceStart + 64 * 4), rowIndex * 64 * 4);
+    }
+    const mergedDifferences = describeDifferences(mergedExport.pixels, mergedExpected, 64);
+    check(
+      "merge down makes one layer and keeps pixels past the canvas edge",
+      mergedName === "overlay" && mergedDifferences.length === 0,
+      `${mergedName}; ${mergedDifferences.slice(0, 3).join("; ")}`,
+    );
+    await mergePage.keyboard.press("Control+z");
+    await mergePage.keyboard.press("Control+z");
+    const unmergedRowCount = await mergePage.locator(".layer-item").count();
+    check("undo brings the merged layers back", unmergedRowCount === 2, `${unmergedRowCount} rows`);
+    await mergePage.close();
+
     check("no console errors", consoleErrors.length === 0, consoleErrors.join(" | "));
   } finally {
     await browser.close();

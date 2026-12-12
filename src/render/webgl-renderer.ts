@@ -335,14 +335,26 @@ export class WebGLRenderer {
    * @returns width * height * 4 bytes.
    */
   renderDocumentToStraightRgba(document: ImageDocument): Uint8Array {
-    const { widthPx, heightPx } = document;
-    const outputPixels = new Uint8Array(widthPx * heightPx * 4);
+    return this.renderRegionToStraightRgba(document, { x: 0, y: 0, width: document.widthPx, height: document.heightPx });
+  }
+
+  /**
+   * Renders any whole-pixel rectangle of the document, also outside the
+   * canvas (used by Merge layers, which keeps pixels past the canvas edge),
+   * at 1:1 as straight-alpha RGBA8. Colour layers still cover only the canvas.
+   * @param document - Document to render.
+   * @param region - Rectangle in document pixels (whole numbers).
+   * @returns region.width * region.height * 4 bytes, rows top to bottom.
+   */
+  renderRegionToStraightRgba(document: ImageDocument, region: Rect): Uint8Array {
+    const outputPixels = new Uint8Array(region.width * region.height * 4);
     const isFloatTarget = this.exportPrecision !== "byte";
     const tileFloatBuffer = isFloatTarget ? new Float32Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4) : null;
     const tileByteBuffer = isFloatTarget ? null : new Uint8Array(EXPORT_TILE_SIZE * EXPORT_TILE_SIZE * 4);
-    this.renderRegionInTiles(document, { x: 0, y: 0, width: widthPx, height: heightPx }, (tile) => {
+    this.renderRegionInTiles(document, region, (tile) => {
       this.copyTileIntoOutput(
-        { tileX: tile.x, tileY: tile.y, tileWidth: tile.width, tileHeight: tile.height, documentWidth: widthPx },
+        // Tile position relative to the region's top-left corner.
+        { tileX: tile.x - region.x, tileY: tile.y - region.y, tileWidth: tile.width, tileHeight: tile.height, documentWidth: region.width },
         outputPixels,
         tileFloatBuffer,
         tileByteBuffer,

@@ -459,18 +459,11 @@ function moveLayerOneStep(document: ImageDocument, layerId: LayerId, direction: 
  * @returns Updated document with the group active, or the same document if no id exists.
  */
 export function groupLayers(document: ImageDocument, layerIds: readonly LayerId[], groupName: string): ImageDocument {
-  const requested = new Set(layerIds);
-  // Display order (top first) gives a stable, stack-ordered list of the selected nodes.
-  const selectedRows = listLayersTopFirst(document).filter(({ node }) => requested.has(node.id));
-  const topLevelSelection = selectedRows.filter(
-    ({ node }) => !findLayerWithAncestors(document, node.id)!.ancestors.some((group) => requested.has(group.id)),
-  );
-  if (topLevelSelection.length === 0) {
+  const members = resolveOutermostSelection(document, layerIds);
+  if (members.length === 0) {
     return document;
   }
-  const anchorPosition = findNodePosition(document, topLevelSelection[0]!.node.id)!;
-  // Members bottom to top.
-  const members = topLevelSelection.map(({ node }) => node).reverse();
+  const anchorPosition = findNodePosition(document, members[members.length - 1]!.id)!;
   const group = createGroupLayer(groupName, members);
   // Insert the group just above the anchor, then take the members out of their old places.
   let updated = insertNodes(document, anchorPosition.parentId, anchorPosition.index + 1, [group]);
@@ -478,6 +471,62 @@ export function groupLayers(document: ImageDocument, layerIds: readonly LayerId[
     updated = detachNodeOutsideGroup(updated, member.id, group.id);
   }
   return { ...updated, activeLayerId: group.id };
+}
+
+/**
+ * The selected layers that are not inside another selected group (those
+ * travel with their group), in stack order.
+ * @param document - Document to search.
+ * @param layerIds - Selected layers, any order, any depth; unknown ids are ignored.
+ * @returns The outermost selected nodes, bottom to top.
+ */
+export function resolveOutermostSelection(document: ImageDocument, layerIds: readonly LayerId[]): LayerNode[] {
+  const requested = new Set(layerIds);
+  // Display order (top first) gives a stable, stack-ordered list of the selected nodes.
+  return listLayersTopFirst(document)
+    .filter(({ node }) => requested.has(node.id))
+    .filter(({ node }) => !findLayerWithAncestors(document, node.id)!.ancestors.some((group) => requested.has(group.id)))
+    .map(({ node }) => node)
+    .reverse();
+}
+
+/**
+ * Which layers "Merge layers" combines: the outermost selected layers when
+ * two or more are selected; with one selected, that layer and the layer
+ * directly below it in the same group ("Merge Down").
+ * @param document - Current document.
+ * @param selectedIds - Panel selection (includes the active layer).
+ * @returns The layers to merge, bottom to top, or an empty list when there is nothing to merge.
+ */
+export function resolveMergeSelection(document: ImageDocument, selectedIds: readonly LayerId[]): LayerNode[] {
+  const outermost = resolveOutermostSelection(document, selectedIds);
+  if (outermost.length !== 1) {
+    return outermost.length > 1 ? outermost : [];
+  }
+  const position = findNodePosition(document, outermost[0]!.id)!;
+  const layerBelow = position.siblings[position.index - 1];
+  return layerBelow ? [layerBelow, outermost[0]!] : [];
+}
+
+/**
+ * Replaces merged layers with their flattened result, which takes the place
+ * of the topmost of them and becomes active. The renderer produces the
+ * pixels; this only rearranges the document.
+ * @param document - Source document.
+ * @param mergedNodes - Layers that were merged (from resolveMergeSelection), bottom to top.
+ * @param mergedLayer - New image layer holding the flattened pixels.
+ * @returns Updated document.
+ */
+export function replaceWithMergedLayer(document: ImageDocument, mergedNodes: readonly LayerNode[], mergedLayer: ImageLayer): ImageDocument {
+  const topNode = mergedNodes[mergedNodes.length - 1];
+  if (!topNode) {
+    return document;
+  }
+  let updated = insertLayerAbove(document, mergedLayer, topNode.id);
+  for (const mergedNode of mergedNodes) {
+    updated = detachNode(updated, mergedNode.id);
+  }
+  return { ...updated, activeLayerId: mergedLayer.id };
 }
 
 /** Removes the copy of a node that is not inside the given group (used while grouping). */

@@ -82,6 +82,10 @@ Open it with the **⋯** button at the top of the Layers panel, or right-click a
   - Group visibility and opacity apply to the whole group. With opacity below 100%, the group is flattened first and then faded, so overlapping layers inside it don't show through each other (Photoshop does the same).
   - The ▾ arrow collapses a group in the panel. ▲ and ▼ move a layer into and out of groups.
 - **Ungroup** (**Ctrl+Shift+G**): puts the group's layers back in its place.
+- **Merge layers** (also the **Merge** button under the Layers list): with several layers Ctrl+clicked, merges them into one image layer. With one layer selected it becomes **Merge down**, merging it into the layer directly below.
+  - The result keeps everything the layers draw, including parts past the canvas edge, and takes the name and stack position of the topmost merged layer.
+  - Colour layers and groups are flattened as they look (a colour layer stops being live). Hidden layers are dropped. Lock doesn't block a merge, and the result is unlocked.
+  - Merging is permanent pixel work: rotated, skewed or distorted layers are resampled into the result. It is one undo step.
 
 ## Tool bar
 

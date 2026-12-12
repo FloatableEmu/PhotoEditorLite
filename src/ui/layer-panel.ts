@@ -19,6 +19,7 @@ import {
   listLayersTopFirst,
   moveLayerInStack,
   removeLayer,
+  resolveMergeSelection,
   setActiveLayer,
   setColorLayerColor,
   setLayerLocked,
@@ -35,6 +36,8 @@ export interface LayerPanelElements {
   readonly moveUpButton: HTMLButtonElement;
   readonly moveDownButton: HTMLButtonElement;
   readonly deleteButton: HTMLButtonElement;
+  /** Merges the selected layers, or the active layer down. */
+  readonly mergeButton: HTMLButtonElement;
   /** "⋯" button that opens the layer menu. */
   readonly menuButton: HTMLButtonElement;
   /** Menu holding one button per command (data-layer-command). */
@@ -49,12 +52,14 @@ export interface LayerPanelHooks {
   readonly createBlankLayer: () => void;
   /** Adds a colour layer above the active layer. */
   readonly createColorLayer: () => void;
+  /** Merges the given selection (see resolveMergeSelection) into one image layer. */
+  readonly mergeLayers: (selectedIds: readonly LayerId[]) => void;
   /** Explains why a command did nothing. */
   readonly showMessage: (message: string) => void;
 }
 
 /** Commands of the layer menu, as written in data-layer-command. */
-type LayerMenuCommand = "new-blank" | "new-color" | "change-color" | "toggle-lock" | "group" | "ungroup" | "delete";
+type LayerMenuCommand = "new-blank" | "new-color" | "change-color" | "toggle-lock" | "group" | "ungroup" | "merge" | "delete";
 
 /** Gap between the menu and the edge of the window, in CSS pixels. */
 const MENU_EDGE_MARGIN_PX = 4;
@@ -202,6 +207,8 @@ export class LayerPanel {
     const activeLayer = findLayerById(document, document.activeLayerId);
     this.elements.opacitySlider.disabled = !activeLayer;
     this.elements.deleteButton.disabled = !activeLayer;
+    this.elements.mergeButton.disabled = !this.canMerge(document);
+    this.elements.mergeButton.title = this.describeMergeAction();
     // A move that would change nothing (top or bottom of the whole stack) returns the same document.
     this.elements.moveUpButton.disabled = !activeLayer || moveLayerInStack(document, activeLayer.id, 1) === document;
     this.elements.moveDownButton.disabled = !activeLayer || moveLayerInStack(document, activeLayer.id, -1) === document;
@@ -317,6 +324,22 @@ export class LayerPanel {
     moveUpButton.addEventListener("click", () => this.applyToActiveLayer((document, layerId) => moveLayerInStack(document, layerId, 1)));
     moveDownButton.addEventListener("click", () => this.applyToActiveLayer((document, layerId) => moveLayerInStack(document, layerId, -1)));
     this.elements.deleteButton.addEventListener("click", () => this.deleteActiveLayer());
+    this.elements.mergeButton.addEventListener("click", () => this.mergeSelectedLayers());
+  }
+
+  /** @returns True when the selection has something to merge (two or more layers, or a layer below). */
+  private canMerge(document: ImageDocument): boolean {
+    return resolveMergeSelection(document, [...this.selectedLayerIds]).length >= 2;
+  }
+
+  /** @returns "Merge layers" for a multi-selection, otherwise "Merge down". */
+  private describeMergeAction(): string {
+    return this.selectedLayerIds.size > 1 ? "Merge layers" : "Merge down";
+  }
+
+  /** Merges the selection, or the active layer into the one below. */
+  mergeSelectedLayers(): void {
+    this.hooks.mergeLayers([...this.selectedLayerIds]);
   }
 
   /** Opens and closes the layer menu and runs its commands. */
@@ -387,6 +410,7 @@ export class LayerPanel {
       "toggle-lock": !!activeLayer,
       group: this.selectedLayerIds.size > 0,
       ungroup: activeLayer?.kind === "group",
+      merge: this.canMerge(document),
       delete: !!activeLayer,
     };
     for (const commandButton of this.elements.menu.querySelectorAll<HTMLButtonElement>("[data-layer-command]")) {
@@ -394,6 +418,9 @@ export class LayerPanel {
       commandButton.disabled = !commandEnabled[command];
       if (command === "toggle-lock") {
         commandButton.textContent = activeLayer?.locked ? "Unlock" : "Lock";
+      }
+      if (command === "merge") {
+        commandButton.textContent = this.describeMergeAction();
       }
     }
   }
@@ -417,6 +444,7 @@ export class LayerPanel {
       },
       group: () => this.groupSelectedLayers(),
       ungroup: () => this.ungroupActiveLayer(),
+      merge: () => this.mergeSelectedLayers(),
       delete: () => this.deleteActiveLayer(),
     };
     commandActions[command]();

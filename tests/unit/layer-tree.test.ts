@@ -22,6 +22,8 @@ import {
   listLayersTopFirst,
   moveLayerInStack,
   removeLayer,
+  replaceWithMergedLayer,
+  resolveMergeSelection,
   setActiveLayer,
   setColorLayerColor,
   setLayerLocked,
@@ -201,6 +203,26 @@ describe("colour layers", () => {
     const grouped = groupLayers(document, [findByName(document, "a").id, findByName(document, "Fill").id], "G");
     const moved = translateLayer(grouped, findByName(grouped, "G").id, 3, 0);
     expect(findByName(moved, "Fill")).toBe(findByName(grouped, "Fill"));
+  });
+});
+
+describe("merging", () => {
+  it("merges a multi-selection, or the active layer down into the one below in its group", () => {
+    const document = buildGroupedDocument();
+    const names = (nodes: readonly LayerNode[]) => nodes.map((node) => node.name).join(",");
+    expect(names(resolveMergeSelection(document, [findByName(document, "c").id, findByName(document, "G").id]))).toBe("G,c");
+    expect(names(resolveMergeSelection(document, [findByName(document, "b").id]))).toBe("a,b");
+    // Bottom of its group: nothing below it to merge into.
+    expect(resolveMergeSelection(document, [findByName(document, "a").id])).toEqual([]);
+  });
+
+  it("puts the merged layer where the topmost merged layer was and removes the rest", () => {
+    const document = buildGroupedDocument();
+    const mergedNodes = resolveMergeSelection(document, [findByName(document, "c").id, findByName(document, "G").id]);
+    const mergedLayer = makeImage("merged");
+    const merged = replaceWithMergedLayer(document, mergedNodes, mergedLayer);
+    expect(displayNames(merged)).toEqual(["merged"]);
+    expect(merged.activeLayerId).toBe(mergedLayer.id);
   });
 });
 
