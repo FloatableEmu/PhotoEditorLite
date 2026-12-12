@@ -218,3 +218,20 @@ export function collectReferencedPixelSources(document: ImageDocument): Set<Pixe
   });
   return referencedSources;
 }
+
+/**
+ * Counts the image layers in the document that display a pixel source.
+ * An in-place pixel edit is only safe when exactly one layer uses the source.
+ * @param document - Document to scan.
+ * @param pixelSourceId - Source to look for.
+ * @returns Number of image layers using it.
+ */
+export function countLayersUsingPixelSource(document: ImageDocument, pixelSourceId: PixelSourceId): number {
+  let layerCount = 0;
+  forEachLayerNode(document.layers, (node) => {
+    if (node.kind === "image" && node.pixelSourceId === pixelSourceId) {
+      layerCount += 1;
+    }
+  });
+  return layerCount;
+}

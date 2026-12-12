@@ -4,8 +4,11 @@
  * (new, import, export). This is the only module that knows about all the
  * others; each of them only knows the store and its own DOM.
  */
-import { DocumentStore } from "./document/document-store";
+import { DocumentStore, HISTORY_MEMORY_BUDGET_BYTES } from "./document/document-store";
+import { createPixelPatch, extractPixelRect, findChangedRect } from "./document/pixel-patch";
 import {
+  collectReferencedPixelSources,
+  countLayersUsingPixelSource,
   createColorLayer,
   createEmptyDocument,
   forEachLayerNode,
@@ -41,6 +44,7 @@ import {
   readPixelColor,
   parseHexColor,
   type FillOptions,
+  type RgbaImage,
   type RgbaColor,
 } from "./document/flood-fill";
 import { AppSettings, bindSettingsDialog } from "./ui/app-settings";
@@ -119,6 +123,7 @@ export class PhotoshopLiteApp {
    */
   constructor(elements: AppElements) {
     this.renderer = new WebGLRenderer(elements.viewport.canvas);
+    this.store.setPixelPatchTarget(this.renderer);
     this.statusBar = new StatusBar(elements.statusBar);
     this.layerPanel = new LayerPanel(elements.layerPanel, this.store, {
       createBlankLayer: () => this.addBlankLayer(),
@@ -167,7 +172,12 @@ export class PhotoshopLiteApp {
   /** Reacts to every document change: frees unused pixels, redraws, refreshes panels. */
   private handleDocumentChanged(document: ImageDocument): void {
     // Keep textures that undo/redo may still need; free everything else.
-    this.renderer.releaseUnreferencedSources(this.store.collectAllReferencedPixelSources());
+    this.releaseUnreferencedPixels();
+    this.store.trimHistoryToBudget(
+      HISTORY_MEMORY_BUDGET_BYTES,
+      () => this.measureHistoryMemoryBytes(),
+      () => this.releaseUnreferencedPixels(),
+    );
     this.syncHistoryButtons();
     this.layerPanel.render(document);
     this.viewport.requestRender();
@@ -252,16 +262,15 @@ export class PhotoshopLiteApp {
         return;
       }
       const fillPaint = { color: fillColor, targetColor: readPixelColor(layerImage, seedPixel), tolerance: fillOptions.tolerance };
-      const pixelSourceId = this.allocatePixelSourceId();
       if (this.settings.get().fillCreatesNewLayer) {
+        const pixelSourceId = this.allocatePixelSourceId();
         const fillPixels = createImageFromCoverage(layerImage, fillCoverage, fillPaint);
         this.renderer.uploadRgbaBytes(pixelSourceId, layerImage.width, layerImage.height, fillPixels);
         const fillLayer = this.createFillLayer(activeLayer, pixelSourceId);
         this.store.applyChange((currentDocument) => insertLayerAbove(currentDocument, fillLayer, activeLayer.id));
       } else {
         const filledPixels = paintCoverageOverImage(layerImage, fillCoverage, fillPaint);
-        this.renderer.uploadRgbaBytes(pixelSourceId, layerImage.width, layerImage.height, filledPixels);
-        this.store.applyChange((currentDocument) => replaceLayerPixelSource(currentDocument, activeLayer.id, pixelSourceId));
+        this.commitLayerPixelEdit(activeLayer, layerImage, filledPixels);
       }
     } catch (error) {
       this.statusBar.showMessage(`Fill failed: ${describeError(error)}`, "error");
@@ -438,6 +447,43 @@ export class PhotoshopLiteApp {
     };
   }
 
+  /**
+   * Stores an edit of one layer's pixels as one undo step. The layer's
+   * texture is changed in place and undo keeps only the changed rectangle
+   * (compressed), so a small edit on a large layer costs little memory.
+   * When another layer shares the same pixels, the edit gets its own copy
+   * instead so the other layer is not changed.
+   * @param layer - Layer that was edited.
+   * @param originalImage - The layer's pixels before the edit.
+   * @param editedPixels - The layer's pixels after the edit, same size.
+   */
+  private commitLayerPixelEdit(layer: ImageLayer, originalImage: RgbaImage, editedPixels: Uint8Array): void {
+    const changedRect = findChangedRect(originalImage.pixels, editedPixels, originalImage.width, originalImage.height);
+    if (!changedRect) {
+      return;
+    }
+    if (countLayersUsingPixelSource(this.store.getDocument(), layer.pixelSourceId) > 1) {
+      const pixelSourceId = this.allocatePixelSourceId();
+      this.renderer.uploadRgbaBytes(pixelSourceId, originalImage.width, originalImage.height, editedPixels);
+      this.store.applyChange((currentDocument) => replaceLayerPixelSource(currentDocument, layer.id, pixelSourceId));
+      return;
+    }
+    const patch = createPixelPatch(layer.pixelSourceId, changedRect, extractPixelRect(originalImage.pixels, originalImage.width, changedRect));
+    this.renderer.writePixelRect(layer.pixelSourceId, changedRect, extractPixelRect(editedPixels, originalImage.width, changedRect));
+    this.store.recordPixelEdit([patch]);
+  }
+
+  /** Frees textures that neither the document nor any undo/redo step uses. */
+  private releaseUnreferencedPixels(): void {
+    this.renderer.releaseUnreferencedSources(this.store.collectAllReferencedPixelSources());
+  }
+
+  /** @returns Memory held only for undo/redo: textures the current document no longer uses, plus pixel patches. */
+  private measureHistoryMemoryBytes(): number {
+    const currentSources = collectReferencedPixelSources(this.store.getDocument());
+    return this.renderer.getPixelMemoryBytes(currentSources) + this.store.getPatchMemoryBytes();
+  }
+
   /** @returns A new, unused pixel source id. */
   private allocatePixelSourceId(): string {
     this.pixelSourceSequence += 1;
@@ -470,7 +516,11 @@ export class PhotoshopLiteApp {
 
   /** Updates the status bar summary. */
   private refreshStatus(): void {
-    this.statusBar.update(this.store.getDocument(), this.viewport.getView(), this.renderer.getPixelMemoryBytes());
+    this.statusBar.update(
+      this.store.getDocument(),
+      this.viewport.getView(),
+      this.renderer.getPixelMemoryBytes() + this.store.getPatchMemoryBytes(),
+    );
   }
 
   /** Discards the current document after confirmation. */

@@ -237,6 +237,22 @@ export class WebGLRenderer {
     if (!entry) {
       return null;
     }
+    const pixels = this.readPixelRect(sourceId, { x: 0, y: 0, width: entry.width, height: entry.height });
+    return pixels ? { width: entry.width, height: entry.height, pixels } : null;
+  }
+
+  /**
+   * Reads one rectangle of a pixel source, exactly as stored (straight alpha,
+   * rows top to bottom). Used to save and swap undo patches.
+   * @param sourceId - Source to read.
+   * @param rect - Integer rectangle inside the source.
+   * @returns rect.width * rect.height * 4 bytes, or null when the source is unknown.
+   */
+  readPixelRect(sourceId: PixelSourceId, rect: Rect): Uint8Array | null {
+    const entry = this.pixelSources.get(sourceId);
+    if (!entry) {
+      return null;
+    }
     const gl = this.gl;
     const framebuffer = gl.createFramebuffer();
     if (!framebuffer) {
@@ -249,14 +265,35 @@ export class WebGLRenderer {
       if (status !== gl.FRAMEBUFFER_COMPLETE) {
         throw new Error(`Layer pixels cannot be read (framebuffer status 0x${status.toString(16)}).`);
       }
-      const pixels = new Uint8Array(entry.width * entry.height * 4);
+      const pixels = new Uint8Array(rect.width * rect.height * 4);
       gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
-      gl.readPixels(0, 0, entry.width, entry.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      return { width: entry.width, height: entry.height, pixels };
+      gl.readPixels(rect.x, rect.y, rect.width, rect.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      return pixels;
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(framebuffer);
     }
+  }
+
+  /**
+   * Overwrites one rectangle of a pixel source in place. Only for edits that
+   * record an undo patch: every history step sharing this source sees the change.
+   * @param sourceId - Source to change.
+   * @param rect - Integer rectangle inside the source.
+   * @param rgbaBytes - rect.width * rect.height * 4 straight-alpha bytes, rows top to bottom.
+   */
+  writePixelRect(sourceId: PixelSourceId, rect: Rect, rgbaBytes: Uint8Array): void {
+    const entry = this.pixelSources.get(sourceId);
+    if (!entry) {
+      return;
+    }
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, entry.texture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, rect.x, rect.y, rect.width, rect.height, gl.RGBA, gl.UNSIGNED_BYTE, rgbaBytes);
   }
 
   /**
@@ -272,11 +309,17 @@ export class WebGLRenderer {
     }
   }
 
-  /** @returns Bytes held by layer textures (estimate of GPU memory in use). */
-  getPixelMemoryBytes(): number {
+  /**
+   * Bytes held by layer textures (estimate of GPU memory in use).
+   * @param excludedSourceIds - Sources not to count, e.g. those the current document uses.
+   * @returns Total bytes.
+   */
+  getPixelMemoryBytes(excludedSourceIds: ReadonlySet<PixelSourceId> = new Set()): number {
     let totalBytes = 0;
-    for (const entry of this.pixelSources.values()) {
-      totalBytes += entry.width * entry.height * 4;
+    for (const [sourceId, entry] of this.pixelSources) {
+      if (!excludedSourceIds.has(sourceId)) {
+        totalBytes += entry.width * entry.height * 4;
+      }
     }
     return totalBytes;
   }
