@@ -6,7 +6,7 @@
  * textures and the CPU copy is released by the caller, so each image costs
  * width * height * 4 bytes of (GPU) memory once.
  */
-import { computeUnitSquareToQuadMatrix, createQuadFromRect, type Matrix3, type Quad, type Rect } from "../document/geometry";
+import { computeUnitSquareToQuadMatrix, createQuadFromRect, type Quad, type Rect } from "../document/geometry";
 import type { ColorLayer, GroupLayer, ImageDocument, ImageLayer, LayerNode, PixelSourceId } from "../document/document-model";
 import {
   CHECKERBOARD_FRAGMENT_SHADER,
@@ -16,6 +16,8 @@ import {
   LAYER_VERTEX_SHADER,
   SOLID_COLOR_FRAGMENT_SHADER,
 } from "./shaders";
+import { linkProgram, requireUniform, toFloat32Matrix } from "./gl-utils";
+import { SelectionOverlayRenderer, type DocumentToClip } from "./selection-overlay";
 import { convertPremultipliedFloatToStraightBytes, unpremultiplyBytesInPlace } from "./pixel-conversion";
 import type { ViewTransform } from "./view-transform";
 
@@ -25,9 +27,6 @@ interface PixelSourceEntry {
   readonly width: number;
   readonly height: number;
 }
-
-/** Affine document -> clip mapping packed as (scaleX, scaleY, offsetX, offsetY). */
-type DocumentToClip = readonly [number, number, number, number];
 
 /** Render target precision used for export. */
 export type ExportPrecision = "float32" | "float16" | "byte";
@@ -120,6 +119,7 @@ export class WebGLRenderer {
   private readonly unitSquareVertexArray: WebGLVertexArrayObject;
   private readonly pixelSources = new Map<PixelSourceId, PixelSourceEntry>();
   private contextLost = false;
+  private readonly selectionOverlay: SelectionOverlayRenderer;
 
   /** Largest texture edge the GPU accepts; bigger images must be downscaled. */
   readonly maxTextureSize: number;
@@ -173,6 +173,7 @@ export class WebGLRenderer {
       opacity: requireUniform(gl, this.groupCompositeProgram, "uOpacity"),
     };
     this.unitSquareVertexArray = this.createUnitSquareGeometry();
+    this.selectionOverlay = new SelectionOverlayRenderer(gl, this.unitSquareVertexArray);
 
     canvas.addEventListener("webglcontextlost", (event) => {
       // Textures are gone after a context loss. Re-import is required until
@@ -331,12 +332,14 @@ export class WebGLRenderer {
    * @param view - View transform in CSS pixels.
    * @param devicePixelRatio - CSS to device pixel ratio.
    * @param cropPreview - While cropping a layer, shows its cropped-away parts faintly.
+   * @param selectionDashPhase - Animation step of the selection's marching ants.
    */
   renderViewport(
     document: ImageDocument,
     view: ViewTransform,
     devicePixelRatio: number,
     cropPreview: LayerCropPreview | null = null,
+    selectionDashPhase = 0,
   ): void {
     if (this.contextLost) {
       return;
@@ -368,6 +371,7 @@ export class WebGLRenderer {
       groupTargetPool: this.viewportGroupTargets,
       groupDepth: 0,
     });
+    this.selectionOverlay.draw(document.selection, documentToClip, zoomDevice, selectionDashPhase);
   }
 
   /**
@@ -805,63 +809,4 @@ function detectExportPrecision(gl: WebGL2RenderingContext): ExportPrecision {
     return "byte";
   }
   return gl.getExtension("EXT_float_blend") !== null ? "float32" : "float16";
-}
-
-/**
- * Compiles and links a program, binding aUnitCorner to location 0.
- * @throws With the driver's log when compilation or linking fails.
- */
-function linkProgram(gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string): WebGLProgram {
-  const program = gl.createProgram();
-  if (!program) {
-    throw new Error("Could not create a shader program.");
-  }
-  const vertexShader = compileShader(gl, gl.VERTEX_SHADER, vertexSource);
-  const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
-  gl.attachShader(program, vertexShader);
-  gl.attachShader(program, fragmentShader);
-  gl.bindAttribLocation(program, 0, "aUnitCorner");
-  gl.linkProgram(program);
-  gl.deleteShader(vertexShader);
-  gl.deleteShader(fragmentShader);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error(`Shader link failed: ${gl.getProgramInfoLog(program) ?? "unknown error"}`);
-  }
-  return program;
-}
-
-/**
- * Compiles one shader stage.
- * @throws With the driver's log when compilation fails.
- */
-function compileShader(gl: WebGL2RenderingContext, shaderType: number, source: string): WebGLShader {
-  const shader = gl.createShader(shaderType);
-  if (!shader) {
-    throw new Error("Could not create a shader.");
-  }
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(shader) ?? "unknown error";
-    gl.deleteShader(shader);
-    throw new Error(`Shader compile failed: ${log}`);
-  }
-  return shader;
-}
-
-/**
- * Looks up a uniform that must exist (unused uniforms are stripped by drivers,
- * so a missing one indicates a shader/code mismatch).
- */
-function requireUniform(gl: WebGL2RenderingContext, program: WebGLProgram, uniformName: string): WebGLUniformLocation {
-  const location = gl.getUniformLocation(program, uniformName);
-  if (location === null) {
-    throw new Error(`Uniform ${uniformName} not found in shader program.`);
-  }
-  return location;
-}
-
-/** @returns The matrix as a Float32Array for uniform upload. */
-function toFloat32Matrix(matrix: Matrix3): Float32Array {
-  return new Float32Array(matrix);
 }

@@ -15,6 +15,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Done (see "Using the Crop tool") |
 | Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
+| Selection: Matching Colour Selection, Select All, Deselect, Invert | Done (see "Selecting"); tools don't use the selection yet |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
 | Export dialog: PNG, JPG (background colour, default #FFFFFF, and quality) and SVG (one image layer per layer) | Done (see "Exporting") |
@@ -101,7 +102,7 @@ Every colour swatch (Paint Bucket colour, a colour layer's swatch or **Change co
 
 ## Tool bar
 
-The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**). The selected tool's options appear in the bar under the top toolbar.
+The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**), Matching Colour Selection (**W**). The selected tool's options appear in the bar under the top toolbar.
 
 ## Using the Crop tool
 
@@ -130,6 +131,20 @@ Press **G**, or click the paint bucket icon in the tool bar on the left. Select 
 - **Settings… → "Paint Bucket fills on a new layer"** decides what a fill changes. Off (the default) paints the layer's own pixels. On puts the fill on a new layer named "*layer* fill" right above, lined up pixel for pixel, and leaves the original untouched. The setting is remembered.
 
 Every fill is one undo step.
+
+## Selecting
+
+The selection is the area that later tools will work on. It is shown with marching ants; weakly selected (feathered) pixels get a faint blue tint. The status bar shows its size. Every selection change is one undo step. The selection never changes what is exported.
+
+**Matching Colour Selection (W):** click a pixel to select the pixels of the **active layer** that match its colour.
+
+- **New / Add / Subtract / Intersect** choose how a click combines with the current selection. Holding **Shift** adds, **Alt** subtracts, **Shift+Alt** intersects.
+- **Tolerance**, **Contiguous**, **Edge blend** and **Feather** work like the Paint Bucket's. Feather is measured in canvas pixels.
+- **Transparent pixels** off: fully transparent pixels are never selected, and half-transparent ones are half selected.
+
+**Ctrl+A** selects the whole canvas, **Ctrl+D** deselects, **Ctrl+Shift+I** inverts (the All, Deselect and Invert buttons do the same). With **Transparent pixels** off, Invert also leaves the active layer's transparent pixels unselected. Cropping or resizing the canvas keeps the selection over the same pixels.
+
+The Paint Bucket, Delete, Crop and Transform don't use the selection yet; that comes in a later step.
 
 ## Assets panel
 
@@ -190,7 +205,7 @@ The design rests on these invariants:
   - Imports run one at a time.
   - Export renders in 1024² tiles.
   - Pixel edits (the Paint Bucket today) change the layer's texture in place. Undo keeps only the rectangle that changed, run-length compressed (`document/pixel-patch.ts`), so a small fill on a large layer costs kilobytes, not a copy of the layer. Undo and redo swap that patch with the texture.
-  - Undo history may hold at most 768 MB on its own (textures only history still uses, plus patches). Past that, the oldest steps are dropped.
+  - Undo history may hold at most 768 MB on its own (textures only history still uses, undo patches, and old selection masks). Past that, the oldest steps are dropped.
   - The status bar shows the memory used by images and undo patches, and warns above 1 GiB.
   - Images larger than the GPU texture limit are downscaled on import, with a warning.
 
@@ -203,5 +218,4 @@ The design rests on these invariants:
 
 - **WebGL context loss.** If the GPU driver resets, layer textures are lost and you have to re-import. Recovering automatically would mean keeping CPU copies, which would double memory use.
 - **Downscaling images.** Images are sampled bilinearly with no mipmaps, so zooming far out of a large image can shimmer. Export at 1:1 is not affected.
-- **Paint Bucket memory.** A fill that paints the layer's own pixels makes a new copy of that layer's image, so undo can bring the old one back. Until those steps drop out of the 50-step history, each fill on a large image adds width × height × 4 bytes. For example, a 4000 × 3000 image adds about 48 MB per fill. The status bar shows the total.
 - **Hit testing.** Clicking selects a layer by its outline, not by its visible pixels.

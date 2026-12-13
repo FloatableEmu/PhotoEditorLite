@@ -14,6 +14,7 @@
  * order, so a texture always holds the version the current document expects.
  */
 import { collectReferencedPixelSources, type ImageDocument, type PixelSourceId } from "./document-model";
+import { measureSelectionBytes, type SelectionMask } from "./selection-mask";
 import { measureEncodedBytes, swapPixelPatch, type PixelPatch, type PixelPatchTarget } from "./pixel-patch";
 
 export type DocumentListener = (currentDocument: ImageDocument, previousDocument: ImageDocument) => void;
@@ -191,6 +192,27 @@ export class DocumentStore {
     for (const step of [...this.undoStack, ...this.redoStack]) {
       for (const patch of step.pixelPatches) {
         totalBytes += measureEncodedBytes(patch.encodedPixels);
+      }
+    }
+    return totalBytes;
+  }
+
+  /**
+   * Bytes held by selection masks that only undo/redo steps still use
+   * (masks are shared by reference, so each is counted once).
+   * @returns Total bytes.
+   */
+  getHistorySelectionBytes(): number {
+    const countedMasks = new Set<SelectionMask>();
+    if (this.currentDocument.selection) {
+      countedMasks.add(this.currentDocument.selection);
+    }
+    let totalBytes = 0;
+    for (const step of [...this.undoStack, ...this.redoStack]) {
+      const selection = step.document.selection;
+      if (selection && !countedMasks.has(selection)) {
+        countedMasks.add(selection);
+        totalBytes += measureSelectionBytes(selection);
       }
     }
     return totalBytes;

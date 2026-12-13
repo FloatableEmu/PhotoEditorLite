@@ -129,3 +129,54 @@ void main() {
   outColor = texelFetch(uGroupTexture, ivec2(gl_FragCoord.xy), 0) * uOpacity;
 }
 `;
+
+/**
+ * Selection overlay: marching ants along the edge of the selection (where
+ * coverage crosses 50%), and a faint blue tint over pixels that are only
+ * weakly selected (below 50%), so feathered selections are visible.
+ *
+ * Drawn over a box slightly larger than the mask so the outer edge is found;
+ * mask reads outside the texture count as unselected. Neighbours are one
+ * screen pixel away (dFdx/dFdy), so the line stays one pixel wide at any zoom.
+ * Output is premultiplied.
+ */
+export const SELECTION_OVERLAY_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 vUnitCoord;
+uniform highp sampler2D uMaskTexture;
+// The drawn box in mask texels: x, y, width, height (may reach past the mask).
+uniform vec4 uMaskBox;
+uniform vec2 uMaskSize;
+// Advances over time to make the ants march.
+uniform float uDashPhase;
+out vec4 outColor;
+
+float readMask(vec2 texelPosition) {
+  ivec2 texel = ivec2(floor(texelPosition));
+  if (any(lessThan(texel, ivec2(0))) || any(greaterThanEqual(texel, ivec2(uMaskSize)))) {
+    return 0.0;
+  }
+  return texelFetch(uMaskTexture, texel, 0).r;
+}
+
+void main() {
+  vec2 texelPosition = uMaskBox.xy + vUnitCoord * uMaskBox.zw;
+  vec2 screenStepX = dFdx(texelPosition);
+  vec2 screenStepY = dFdy(texelPosition);
+  float coverage = readMask(texelPosition);
+  bool isInside = coverage >= 0.5;
+  bool touchesOutside =
+    readMask(texelPosition + screenStepX) < 0.5 || readMask(texelPosition - screenStepX) < 0.5 ||
+    readMask(texelPosition + screenStepY) < 0.5 || readMask(texelPosition - screenStepY) < 0.5;
+  if (isInside && touchesOutside) {
+    float dash = mod(floor((gl_FragCoord.x + gl_FragCoord.y) / 4.0 + uDashPhase), 2.0);
+    outColor = vec4(vec3(dash), 1.0);
+    return;
+  }
+  if (coverage > 0.0 && !isInside) {
+    outColor = vec4(0.1, 0.45, 0.95, 1.0) * 0.25;
+    return;
+  }
+  discard;
+}
+`;

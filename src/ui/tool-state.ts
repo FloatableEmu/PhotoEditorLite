@@ -3,7 +3,7 @@
  * the document because switching tools is not an edit and is never undone.
  * (Fill options live in their options-bar inputs and are read on each click.)
  */
-export type ToolKind = "move" | "transform" | "crop" | "fill";
+export type ToolKind = "move" | "transform" | "crop" | "fill" | "color-select";
 
 /**
  * Transform modes, mirroring Photoshop's Edit > Transform submenu.

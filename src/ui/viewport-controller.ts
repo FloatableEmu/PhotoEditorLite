@@ -29,6 +29,7 @@ import {
   zoomAroundPoint,
   type ViewTransform,
 } from "../render/view-transform";
+import type { SelectionModifiers } from "./selection-controller";
 import type { ToolState } from "./tool-state";
 import { ASSET_DRAG_MIME_TYPE } from "./asset-panel";
 import {
@@ -40,6 +41,8 @@ import {
   type TransformModifiers,
 } from "./transform-interaction";
 
+/** Milliseconds per marching-ants step. */
+const MARCHING_ANTS_STEP_MS = 150;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 /** Zoom multiplier per standard mouse-wheel notch. */
 const WHEEL_ZOOM_STEP = 1.15;
@@ -104,6 +107,9 @@ export class ViewportController {
   private assetDropHandler: ((assetIndex: number, documentPoint: Point) => void) | null = null;
   /** Handles Paint Bucket clicks. */
   private fillHandler: ((documentPoint: Point) => void) | null = null;
+  /** Redraw timer for the marching ants, running only while something is selected. */
+  private marchingAntsTimer: number | null = null;
+  private colorSelectHandler: ((documentPoint: Point, modifiers: SelectionModifiers) => void) | null = null;
   /** Explains to the user why a press did nothing (locked layer, colour layer…). */
   private blockedActionHandler: ((message: string) => void) | null = null;
 
@@ -157,6 +163,20 @@ export class ViewportController {
     this.setView(computeCenteredView(document.widthPx, document.heightPx, width, height, 1));
   }
 
+  /**
+   * Keeps redrawing a few times a second while something is selected, so the
+   * marching ants move; stops when nothing is selected.
+   * @param hasSelection - Whether the document has a selection.
+   */
+  private syncMarchingAntsTimer(hasSelection: boolean): void {
+    if (hasSelection && this.marchingAntsTimer === null) {
+      this.marchingAntsTimer = window.setInterval(() => this.requestRender(), MARCHING_ANTS_STEP_MS);
+    } else if (!hasSelection && this.marchingAntsTimer !== null) {
+      window.clearInterval(this.marchingAntsTimer);
+      this.marchingAntsTimer = null;
+    }
+  }
+
   /** Schedules a redraw on the next animation frame (coalesces repeated calls). */
   requestRender(): void {
     if (this.renderPending) {
@@ -172,7 +192,9 @@ export class ViewportController {
   /** Draws the canvas and updates the overlay immediately. */
   private renderNow(): void {
     const document = this.store.getDocument();
-    this.renderer.renderViewport(document, this.view, window.devicePixelRatio || 1, this.computeCropPreview());
+    const dashPhase = Math.floor(performance.now() / MARCHING_ANTS_STEP_MS);
+    this.renderer.renderViewport(document, this.view, window.devicePixelRatio || 1, this.computeCropPreview(), dashPhase);
+    this.syncMarchingAntsTimer(document.selection !== null);
     this.updateSelectionOutline();
     this.elements.dropHint.hidden = document.layers.length > 0;
   }
@@ -372,6 +394,11 @@ export class ViewportController {
       this.fillHandler?.(documentPoint);
       return;
     }
+    if (this.toolState.getTool() === "color-select") {
+      // Samples the active layer only, so a click never changes which layer is active.
+      this.colorSelectHandler?.(documentPoint, { isShiftHeld: event.shiftKey, isAltHeld: event.altKey });
+      return;
+    }
     const selectedNode = this.selectNodeAtPoint(documentPoint);
     if (selectedNode) {
       this.tryStartMoveGesture(event.pointerId, selectedNode, documentPoint);
@@ -567,7 +594,7 @@ export class ViewportController {
     const container = this.elements.container;
     const document = this.store.getDocument();
     const activeNode = this.findActiveVisibleNode();
-    if (this.toolState.getTool() === "crop" || this.toolState.getTool() === "fill") {
+    if (["crop", "fill", "color-select"].includes(this.toolState.getTool())) {
       container.style.cursor = "crosshair";
       return;
     }
@@ -631,6 +658,13 @@ export class ViewportController {
    */
   setFillHandler(handler: (documentPoint: Point) => void): void {
     this.fillHandler = handler;
+  }
+
+  /**
+   * @param handler - Called on a click with the Matching Colour Selection tool, with the click point and Shift/Alt state.
+   */
+  setColorSelectHandler(handler: (documentPoint: Point, modifiers: SelectionModifiers) => void): void {
+    this.colorSelectHandler = handler;
   }
 
   /**

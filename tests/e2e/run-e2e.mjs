@@ -433,7 +433,7 @@ async function main() {
     await fillPage.keyboard.press("m");
     const moveSelectedByM = await fillPage.locator('#tool-bar [data-tool="move"].selected').count();
     const toolTooltips = await fillPage.$$eval("#tool-bar [data-tool]", (buttons) => buttons.map((button) => button.title));
-    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)", toolTooltips.join("|"));
+    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)", toolTooltips.join("|"));
     await fillPage.click('#tool-bar [data-tool="fill"]');
     await fillPage.fill("#fill-color", "#ff0000");
 
@@ -493,6 +493,39 @@ async function main() {
     );
     await fillPage.keyboard.press("Control+z");
     await fillPage.fill("#fill-edge-blend", "0");
+
+    // 6b3. Matching Colour Selection (W): click, Shift+click adds, Ctrl+Shift+I inverts, undo steps back, Ctrl+D clears.
+    const readSelectionStatus = async () => ((await fillPage.textContent("#status-bar")).match(/Selection (\d+ × \d+) px/) ?? [null, "none"])[1];
+    await fillPage.click('#tool-bar [data-tool="color-select"]');
+    await clickFillPixel(1, 1);
+    const leftSelection = await readSelectionStatus();
+    await fillPage.keyboard.down("Shift");
+    await clickFillPixel(12, 5);
+    await fillPage.keyboard.up("Shift");
+    const bothSidesSelection = await readSelectionStatus();
+    await fillPage.keyboard.press("Control+Shift+I");
+    const invertedSelection = await readSelectionStatus();
+    const exportWithSelection = await exportAndDecode(fillPage, "fill-with-selection.png");
+    await fillPage.keyboard.press("Control+z");
+    await fillPage.keyboard.press("Control+z");
+    const afterUndoSelection = await readSelectionStatus();
+    await fillPage.keyboard.press("Control+d");
+    const clearedSelection = await readSelectionStatus();
+    await fillPage.keyboard.press("Control+a");
+    const allSelection = await readSelectionStatus();
+    await fillPage.keyboard.press("Control+d");
+    check(
+      "matching colour selection selects, adds, inverts, undoes and clears; export ignores it",
+      leftSelection === "7 × 12" &&
+        bothSidesSelection === "16 × 12" &&
+        invertedSelection === "1 × 12" &&
+        afterUndoSelection === "7 × 12" &&
+        clearedSelection === "none" &&
+        allSelection === "16 × 12" &&
+        describeDifferences(exportWithSelection.pixels, fillExpected, 16).length === 0,
+      [leftSelection, bothSidesSelection, invertedSelection, afterUndoSelection, clearedSelection, allSelection].join(" | "),
+    );
+    await fillPage.click('#tool-bar [data-tool="fill"]');
 
     // 6c. Setting on: the fill goes on a new layer above; the original layer is untouched.
     await fillPage.check("#fill-contiguous");
