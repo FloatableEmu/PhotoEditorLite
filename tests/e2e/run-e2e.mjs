@@ -446,6 +446,15 @@ async function main() {
     await fillPage.keyboard.press("Control+z");
     const undoneFillExport = await exportAndDecode(fillPage, "fill-undone.png");
     check("undo restores the layer pixels exactly", describeDifferences(undoneFillExport.pixels, fillExpected, 16).length === 0);
+    await fillPage.keyboard.press("Control+y");
+    const redoneFillExport = await exportAndDecode(fillPage, "fill-redone.png");
+    await fillPage.keyboard.press("Control+z");
+    const undoneAgainExport = await exportAndDecode(fillPage, "fill-undone-again.png");
+    check(
+      "redo re-applies the fill exactly and undo removes it again (changed-area patches)",
+      describeDifferences(redoneFillExport.pixels, expectFillWithRed((pixelX) => pixelX < 7), 16).length === 0 &&
+        describeDifferences(undoneAgainExport.pixels, fillExpected, 16).length === 0,
+    );
 
     // 6a2. Feather 4: the fill fades across the wall instead of stopping dead at it.
     await fillPage.fill("#fill-feather", "4");

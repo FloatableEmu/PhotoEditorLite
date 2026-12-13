@@ -11,7 +11,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Canvas, zoom/pan, transparency checkerboard | Done |
 | Layers: import as layer, select, drag, show/hide, opacity, reorder, delete | Done |
 | PNG import and export with exact alpha | Done, verified byte-exact by an e2e test |
-| Undo/redo (50 steps; a drag or slider move is one step) | Done |
+| Undo/redo (50 steps, 768 MB history budget; a drag or slider move is one step) | Done |
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Done (see "Using the Crop tool") |
 | Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
@@ -177,7 +177,9 @@ The design rests on these invariants:
   - After a bitmap is uploaded to the GPU, the decoded CPU copy is freed.
   - Imports run one at a time.
   - Export renders in 1024² tiles.
-  - The status bar shows the memory used by images and warns above 1 GiB.
+  - Pixel edits (the Paint Bucket today) change the layer's texture in place. Undo keeps only the rectangle that changed, run-length compressed (`document/pixel-patch.ts`), so a small fill on a large layer costs kilobytes, not a copy of the layer. Undo and redo swap that patch with the texture.
+  - Undo history may hold at most 768 MB on its own (textures only history still uses, plus patches). Past that, the oldest steps are dropped.
+  - The status bar shows the memory used by images and undo patches, and warns above 1 GiB.
   - Images larger than the GPU texture limit are downscaled on import, with a warning.
 
 ### Security

@@ -1,13 +1,20 @@
 /**
  * Holds the current document, its undo/redo history, and notifies listeners
- * when it changes. All edits go through `applyChange`.
+ * when it changes. Document edits go through `applyChange`; in-place pixel
+ * edits go through `recordPixelEdit`.
  *
  * History stores whole document snapshots. That is cheap because the model
  * holds no pixels (a snapshot is a few hundred bytes); pixel sources are
  * shared by reference. The renderer must therefore keep every texture that
  * any snapshot references; see `collectAllReferencedPixelSources`.
+ *
+ * Pixel edits (fill, and later brush strokes) change a texture in place and
+ * keep only the changed rectangle as a patch on their history step. Undo
+ * and redo swap those patches back into the textures, strictly in history
+ * order, so a texture always holds the version the current document expects.
  */
 import { collectReferencedPixelSources, type ImageDocument, type PixelSourceId } from "./document-model";
+import { measureEncodedBytes, swapPixelPatch, type PixelPatch, type PixelPatchTarget } from "./pixel-patch";
 
 export type DocumentListener = (currentDocument: ImageDocument, previousDocument: ImageDocument) => void;
 
@@ -29,11 +36,32 @@ export interface ChangeOptions {
 /** Undo steps kept. Older steps are dropped, which can free pixel memory. */
 export const MAX_HISTORY_STEPS = 50;
 
+/**
+ * Most memory that undo/redo history may hold on its own (textures only
+ * history still references, plus pixel patches). Past it the oldest steps
+ * are dropped. Sized for a 4 GB machine.
+ */
+export const HISTORY_MEMORY_BUDGET_BYTES = 768 * 1024 ** 2;
+
+/** One undo or redo entry: the document to go back to, and pixels to swap on the way. */
+interface HistoryStep {
+  readonly document: ImageDocument;
+  /** Empty for document-only changes. Swapped in reverse order on undo, in order on redo. */
+  readonly pixelPatches: readonly PixelPatch[];
+}
+
+/** No pixel target: patches cannot be swapped (unit tests of document-only history). */
+const NO_PIXEL_TARGET: PixelPatchTarget = {
+  readPixelRect: () => null,
+  writePixelRect: () => undefined,
+};
+
 export class DocumentStore {
   private currentDocument: ImageDocument;
   private readonly listeners = new Set<DocumentListener>();
-  private undoStack: ImageDocument[] = [];
-  private redoStack: ImageDocument[] = [];
+  private undoStack: HistoryStep[] = [];
+  private redoStack: HistoryStep[] = [];
+  private pixelPatchTarget: PixelPatchTarget = NO_PIXEL_TARGET;
   /** Coalesce key of the most recent recorded change, or null to force a new step. */
   private lastCoalesceKey: string | null = null;
 
@@ -42,6 +70,14 @@ export class DocumentStore {
    */
   constructor(initialDocument: ImageDocument) {
     this.currentDocument = initialDocument;
+  }
+
+  /**
+   * Connects the textures that pixel patches are swapped into on undo/redo.
+   * @param target - Usually the renderer.
+   */
+  setPixelPatchTarget(target: PixelPatchTarget): void {
+    this.pixelPatchTarget = target;
   }
 
   /** @returns The current document snapshot. */
@@ -68,6 +104,23 @@ export class DocumentStore {
   }
 
   /**
+   * Records an edit that already changed textures in place, as one undo
+   * step. The document itself is unchanged (the layer keeps its pixel
+   * source), so listeners are notified with the same document object.
+   * Never merges with the previous step.
+   * @param pixelPatches - The changed rectangles' pixels from before the edit.
+   */
+  recordPixelEdit(pixelPatches: readonly PixelPatch[]): void {
+    if (pixelPatches.length === 0) {
+      return;
+    }
+    this.pushUndoStep({ document: this.currentDocument, pixelPatches });
+    this.redoStack = [];
+    this.lastCoalesceKey = null;
+    this.replaceCurrent(this.currentDocument);
+  }
+
+  /**
    * Replaces the document and forgets all history (used by "New document",
    * which also frees the pixels history was holding on to).
    * @param document - The new document.
@@ -91,24 +144,30 @@ export class DocumentStore {
 
   /** Restores the state before the last recorded change. */
   undo(): void {
-    const restoredDocument = this.undoStack.pop();
-    if (!restoredDocument) {
+    const restoredStep = this.undoStack.pop();
+    if (!restoredStep) {
       return;
     }
-    this.redoStack.push(this.currentDocument);
+    for (const patch of [...restoredStep.pixelPatches].reverse()) {
+      swapPixelPatch(patch, this.pixelPatchTarget);
+    }
+    this.redoStack.push({ document: this.currentDocument, pixelPatches: restoredStep.pixelPatches });
     this.lastCoalesceKey = null;
-    this.replaceCurrent(restoredDocument);
+    this.replaceCurrent(restoredStep.document);
   }
 
   /** Re-applies the last undone change. */
   redo(): void {
-    const restoredDocument = this.redoStack.pop();
-    if (!restoredDocument) {
+    const restoredStep = this.redoStack.pop();
+    if (!restoredStep) {
       return;
     }
-    this.undoStack.push(this.currentDocument);
+    for (const patch of restoredStep.pixelPatches) {
+      swapPixelPatch(patch, this.pixelPatchTarget);
+    }
+    this.undoStack.push({ document: this.currentDocument, pixelPatches: restoredStep.pixelPatches });
     this.lastCoalesceKey = null;
-    this.replaceCurrent(restoredDocument);
+    this.replaceCurrent(restoredStep.document);
   }
 
   /**
@@ -118,12 +177,46 @@ export class DocumentStore {
    */
   collectAllReferencedPixelSources(): Set<PixelSourceId> {
     const referencedSources = collectReferencedPixelSources(this.currentDocument);
-    for (const snapshot of [...this.undoStack, ...this.redoStack]) {
-      for (const sourceId of collectReferencedPixelSources(snapshot)) {
+    for (const step of [...this.undoStack, ...this.redoStack]) {
+      for (const sourceId of collectReferencedPixelSources(step.document)) {
         referencedSources.add(sourceId);
       }
     }
     return referencedSources;
+  }
+
+  /** @returns Bytes held by the pixel patches of all undo and redo steps. */
+  getPatchMemoryBytes(): number {
+    let totalBytes = 0;
+    for (const step of [...this.undoStack, ...this.redoStack]) {
+      for (const patch of step.pixelPatches) {
+        totalBytes += measureEncodedBytes(patch.encodedPixels);
+      }
+    }
+    return totalBytes;
+  }
+
+  /**
+   * Drops history until the memory it holds fits the budget: the oldest
+   * undo steps first, then the redo steps furthest from the present. The
+   * current document is never affected.
+   * @param budgetBytes - Most memory history may hold.
+   * @param measureHistoryBytes - Memory held only by history right now (must reflect released textures).
+   * @param releaseUnreferenced - Frees textures that no remaining step references.
+   * @returns Number of steps dropped.
+   */
+  trimHistoryToBudget(budgetBytes: number, measureHistoryBytes: () => number, releaseUnreferenced: () => void): number {
+    let droppedSteps = 0;
+    while (measureHistoryBytes() > budgetBytes && (this.undoStack.length > 0 || this.redoStack.length > 0)) {
+      if (this.undoStack.length > 0) {
+        this.undoStack.shift();
+      } else {
+        this.redoStack.shift();
+      }
+      droppedSteps += 1;
+      releaseUnreferenced();
+    }
+    return droppedSteps;
   }
 
   /**
@@ -143,13 +236,18 @@ export class DocumentStore {
   private recordUndoStep(previousDocument: ImageDocument, coalesceKey: string | null): void {
     const continuesGesture = coalesceKey !== null && coalesceKey === this.lastCoalesceKey;
     if (!continuesGesture) {
-      this.undoStack.push(previousDocument);
-      if (this.undoStack.length > MAX_HISTORY_STEPS) {
-        this.undoStack.shift();
-      }
+      this.pushUndoStep({ document: previousDocument, pixelPatches: [] });
     }
     this.redoStack = [];
     this.lastCoalesceKey = coalesceKey;
+  }
+
+  /** Adds an undo step, dropping the oldest past MAX_HISTORY_STEPS. */
+  private pushUndoStep(step: HistoryStep): void {
+    this.undoStack.push(step);
+    if (this.undoStack.length > MAX_HISTORY_STEPS) {
+      this.undoStack.shift();
+    }
   }
 
   /** Swaps in a new current document and notifies listeners. */
