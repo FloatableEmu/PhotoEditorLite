@@ -64,10 +64,11 @@ button:disabled { opacity: 0.4; cursor: default; }
 .status-bar { padding: 4px 8px; background: var(--panel-bg); border-top: 1px solid var(--border); font-size: 12px; color: #aaa; display: flex; gap: 16px; }
 .status-bar .warning { color: #f0a030; }
 .toolbar button.selected, .options-bar button.selected { background: #34486b; border-color: var(--accent); }
-.options-bar { display: flex; gap: 4px; align-items: center; height: 34px; padding: 3px 6px; box-sizing: border-box; background: #262626; border-bottom: 1px solid var(--border); white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+/* Wraps onto up to 3 rows of 28px (plus gaps and padding); anything past that scrolls. */
+.options-bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 34px; max-height: 98px; padding: 3px 6px; box-sizing: border-box; background: #262626; border-bottom: 1px solid var(--border); white-space: nowrap; overflow-y: auto; scrollbar-width: thin; }
 .options-hint { color: #999; font-size: 12px; }
 .options-hint[hidden], .tool-options[hidden] { display: none; }
-.tool-options { display: flex; gap: 4px; align-items: center; }
+.tool-options { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .option-group { display: flex; gap: 4px; align-items: center; margin-right: 8px; }
 .option-group[hidden], .tool-options label[hidden] { display: none; }
 .overlay .selection-preview { fill: none; stroke: #000; stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #fff); }

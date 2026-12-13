@@ -416,10 +416,19 @@ async function main() {
     await importFixture(fillPage, "fill.png", 1);
     await fillPage.click('[data-action="zoom-actual"]');
     const fillExpected = new Uint8Array(await readFile(path.join(fixtureDirectory, "fill.rgba")));
-    const fillViewport = await fillPage.locator("#viewport").boundingBox();
-    const fillOriginX = fillViewport.x + Math.round((fillViewport.width - 16) / 2);
-    const fillOriginY = fillViewport.y + Math.round((fillViewport.height - 12) / 2);
-    const clickFillPixel = (pixelX, pixelY) => fillPage.mouse.click(fillOriginX + pixelX + 0.5, fillOriginY + pixelY + 0.5);
+    // The canvas keeps its offset inside the viewport, but the viewport moves down when the
+    // options bar wraps onto more rows, so the canvas origin is measured before every use.
+    const initialFillViewport = await fillPage.locator("#viewport").boundingBox();
+    const fillOffsetX = Math.round((initialFillViewport.width - 16) / 2);
+    const fillOffsetY = Math.round((initialFillViewport.height - 12) / 2);
+    const readFillOrigin = async () => {
+      const currentViewport = await fillPage.locator("#viewport").boundingBox();
+      return { originX: currentViewport.x + fillOffsetX, originY: currentViewport.y + fillOffsetY };
+    };
+    const clickFillPixel = async (pixelX, pixelY) => {
+      const { originX, originY } = await readFillOrigin();
+      await fillPage.mouse.click(originX + pixelX + 0.5, originY + pixelY + 0.5);
+    };
     /** Expected fixture with red painted wherever paintPixel(x, y) is true. */
     const expectFillWithRed = (paintPixel) => {
       const expected = new Uint8Array(fillExpected);
@@ -528,6 +537,7 @@ async function main() {
     // 6b4. Shaped Select (S): rectangle drag, polygon clicks + Enter, and "Only a colour" (contiguous
     //      seeds at the shape's centre, which is on the right of the wall).
     const dragFillPixels = async (fromX, fromY, toX, toY) => {
+      const { originX: fillOriginX, originY: fillOriginY } = await readFillOrigin();
       await fillPage.mouse.move(fillOriginX + fromX + 0.5, fillOriginY + fromY + 0.5);
       await fillPage.mouse.down();
       await fillPage.mouse.move(fillOriginX + toX + 0.5, fillOriginY + toY + 0.5, { steps: 8 });
@@ -597,6 +607,7 @@ async function main() {
     await fillPage.click(".layer-item:last-child");
     await fillPage.keyboard.press("t");
     await fillPage.click('[data-transform-mode="distort"]');
+    const { originX: fillOriginX, originY: fillOriginY } = await readFillOrigin();
     await fillPage.mouse.move(fillOriginX + 16, fillOriginY + 12);
     await fillPage.mouse.down();
     await fillPage.mouse.move(fillOriginX + 13, fillOriginY + 10, { steps: 3 });

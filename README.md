@@ -153,7 +153,7 @@ The selection is the area that later tools will work on. It is shown with marchi
 
 **Only a colour** (Shaped Select: off by default; Brush Select: on by default) keeps only the pixels inside the shape or stroke that match a colour on the active layer, using the Tolerance, Contiguous and Edge blend settings. The colour is the one under the start of the drag, or the swatch when **Swatch colour** is chosen; **Ctrl+click** the canvas to pick the swatch colour. With Contiguous on, only matching pixels connected to the start are kept (for rectangles and ellipses, connected to the matching pixel nearest the centre). Without "Only a colour", **Transparent pixels** off still leaves the active layer's transparent pixels out.
 
-The options bar scrolls sideways when the window is too narrow for all the options.
+The options bar wraps onto a second or third row when the window is too narrow for all the options (the canvas area shrinks to make room). Past three rows it scrolls.
 
 **Ctrl+A** selects the whole canvas, **Ctrl+D** deselects, **Ctrl+Shift+I** inverts (the All, Deselect and Invert buttons do the same). With **Transparent pixels** off, Invert also leaves the active layer's transparent pixels unselected. Cropping or resizing the canvas keeps the selection over the same pixels.
 
