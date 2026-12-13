@@ -33,16 +33,38 @@
         <button type="button" data-action="open-canvas-size" title="Crop the canvas to its visible content, or set an exact pixel size">Canvas Size…</button>
         <span class="options-hint">Layer: drag the active layer's handles to crop it; the faded area is what gets hidden. Drag back out to restore.</span>
       </span>
-      <span class="tool-options" id="color-select-options" hidden>
-        <span class="select-mode-group" role="group" aria-label="Selection mode">
+      <!-- Shared by the three selection tools; parts marked data-for-tools show only for those tools. -->
+      <span class="tool-options" id="selection-options" data-for-tools="color-select shape-select brush-select" hidden>
+        <span class="option-group" data-for-tools="shape-select" role="group" aria-label="Shape">
+          <button type="button" class="selected" data-select-shape="rectangle" title="Rectangle: drag (Shift = square, Alt = from centre)">Rectangle</button>
+          <button type="button" data-select-shape="ellipse" title="Ellipse: drag (Shift = circle, Alt = from centre)">Ellipse</button>
+          <button type="button" data-select-shape="lasso" title="Lasso: drag freehand; release to close">Lasso</button>
+          <button type="button" data-select-shape="polygon" title="Polygon: click corners; double-click, Enter or click the first corner to close; Backspace removes a corner; Esc cancels">Polygon</button>
+        </span>
+        <span class="option-group" data-for-tools="brush-select">
+          <label title="Brush diameter in canvas pixels ([ and ] change it)">Size <input type="number" id="brush-select-size" min="1" max="500" step="1" value="30" /> px</label>
+          <label title="100 = hard edge, lower = softer edge">Hardness <input type="number" id="brush-select-hardness" min="0" max="100" step="1" value="100" /> %</label>
+        </span>
+        <span class="option-group" role="group" aria-label="Selection mode">
           <button type="button" class="selected" data-select-mode="replace" title="New selection (replaces the current one)">New</button>
           <button type="button" data-select-mode="add" title="Add to the selection (or hold Shift)">Add</button>
           <button type="button" data-select-mode="subtract" title="Subtract from the selection (or hold Alt)">Subtract</button>
           <button type="button" data-select-mode="intersect" title="Keep only the overlap (or hold Shift+Alt)">Intersect</button>
         </span>
-        <label title="How different a colour may be (0–255) and still be selected">Tolerance <input type="number" id="select-tolerance" min="0" max="255" step="1" value="32" /></label>
-        <label title="On: only the connected area you click. Off: every matching pixel in the layer."><input type="checkbox" id="select-contiguous" checked /> Contiguous</label>
-        <label title="Colours up to this far past the tolerance (0–255) are partly selected, so anti-aliased outlines get soft edges. 0 = hard cut.">Edge blend <input type="number" id="select-edge-blend" min="0" max="255" step="1" value="0" /></label>
+        <label data-for-tools="shape-select" title="Keep only the pixels in the shape whose colour matches"><input type="checkbox" id="shape-color-limit" /> Only a colour</label>
+        <label data-for-tools="brush-select" title="Keep only the painted pixels whose colour matches"><input type="checkbox" id="brush-color-limit" checked /> Only a colour</label>
+        <span class="option-group" id="select-color-source-fields" hidden>
+          <select id="select-color-source" title="Which colour to match">
+            <option value="start">Colour at start</option>
+            <option value="swatch">Swatch colour</option>
+          </select>
+          <input type="color" id="select-limit-color" value="#ffffff" title="Colour to match (Ctrl+click the canvas to pick it)" />
+        </span>
+        <span class="option-group" id="select-color-fields">
+          <label title="How different a colour may be (0–255) and still be selected">Tolerance <input type="number" id="select-tolerance" min="0" max="255" step="1" value="32" /></label>
+          <label title="On: only the connected area. Off: every matching pixel."><input type="checkbox" id="select-contiguous" checked /> Contiguous</label>
+          <label title="Colours up to this far past the tolerance (0–255) are partly selected, so anti-aliased outlines get soft edges. 0 = hard cut.">Edge blend <input type="number" id="select-edge-blend" min="0" max="255" step="1" value="0" /></label>
+        </span>
         <label title="Softens the selection's edge over about this many pixels (0 = hard edge)">Feather <input type="number" id="select-feather" min="0" max="250" step="1" value="0" /> px</label>
         <label title="Off: fully transparent pixels are never selected and half-transparent ones are half selected. Also applies to Invert."><input type="checkbox" id="select-include-transparent" checked /> Transparent pixels</label>
         <button type="button" data-action="select-all" title="Select the whole canvas (Ctrl+A)">All</button>
@@ -66,6 +88,8 @@
         <button type="button" data-tool="crop" title="Crop (C)" aria-label="Crop (C)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v16h16M2 6h16v16"/></svg></button>
         <button type="button" data-tool="fill" title="Paint Bucket (G)" aria-label="Paint Bucket (G)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l7-7 8 8-7 7z"/><path d="M4 11h15"/><path d="M20 15c0 0 2 2.5 2 3.8a2 2 0 0 1-4 0c0-1.3 2-3.8 2-3.8z"/></svg></button>
         <button type="button" data-tool="color-select" title="Matching Colour Selection (W)" aria-label="Matching Colour Selection (W)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l11-11"/><path d="M15 3v3M15 12v3M9 9h3M18 9h3M11 5l2 2M19 5l-2 2M19 13l-2-2"/></svg></button>
+        <button type="button" data-tool="shape-select" title="Shaped Select (S)" aria-label="Shaped Select (S)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" stroke-dasharray="3 2"/></svg></button>
+        <button type="button" data-tool="brush-select" title="Brush Select (Q)" aria-label="Brush Select (Q)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4l6 6-8 8H6v-6z" stroke-dasharray="3 2"/><path d="M3 21h8"/></svg></button>
       </nav>
       <section class="viewport" id="viewport" aria-label="Canvas">
         <canvas id="render-canvas"></canvas>

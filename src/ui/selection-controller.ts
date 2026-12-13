@@ -13,7 +13,13 @@ import {
   computeFillCoverage,
   computeFillMask,
   computeFillRegion,
+  findNearestMatchingPixel,
+  formatHexColor,
   mapDocumentPointToSourcePixel,
+  parseHexColor,
+  readPixelColor,
+  type RgbaColor,
+  type RgbaImage,
   MAX_EDGE_BLEND,
   MAX_FEATHER_RADIUS_PX,
   MAX_FILL_TOLERANCE,
@@ -26,6 +32,7 @@ import {
   createSelectionFromCoverage,
   invertSelection,
   limitMaskByAlpha,
+  mapCanvasMaskToLayer,
   mapLayerMaskToCanvas,
   resolveCombineMode,
   type SelectionCombineMode,
@@ -34,6 +41,7 @@ import {
 import type { WebGLRenderer } from "../render/webgl-renderer";
 import { readWholeNumberInput } from "./form-inputs";
 import type { StatusMessageKind } from "./status-bar";
+import type { ToolKind } from "./tool-state";
 
 /** Tolerance used when the input holds no usable number. */
 const DEFAULT_SELECT_TOLERANCE = 32;
@@ -52,6 +60,17 @@ export interface SelectionModifiers {
   readonly isAltHeld: boolean;
 }
 
+/** What a Shaped Select or Brush Select gesture hands over with its mask. */
+export interface ShapeCommitRequest {
+  /** Where the gesture started: the colour matched by default. */
+  readonly samplePoint: Point;
+  /** Where a contiguous colour match starts (shape centre for rectangles and ellipses). */
+  readonly seedPoint: Point;
+  readonly modifiers: SelectionModifiers;
+  /** Selector of the tool's "Only a colour" checkbox. */
+  readonly colourLimitInputId: string;
+}
+
 export type StatusReporter = (message: string, kind?: StatusMessageKind) => void;
 
 export class SelectionController {
@@ -68,6 +87,40 @@ export class SelectionController {
     private readonly reportStatus: StatusReporter,
   ) {
     this.bindCombineModeButtons();
+    // Choosing a swatch colour means "match this colour".
+    optionsBar.querySelector<HTMLInputElement>("#select-limit-color")?.addEventListener("change", () => {
+      const sourceChoice = optionsBar.querySelector<HTMLSelectElement>("#select-color-source");
+      if (sourceChoice) {
+        sourceChoice.value = "swatch";
+      }
+    });
+    for (const limitCheckbox of optionsBar.querySelectorAll<HTMLInputElement>("#shape-color-limit, #brush-color-limit")) {
+      limitCheckbox.addEventListener("change", () => this.syncColourFields(this.lastTool));
+    }
+  }
+
+  /** Tool the options bar was last shown for. */
+  private lastTool: ToolKind = "move";
+
+  /**
+   * Shows the colour-matching fields where they apply: always for Matching
+   * Colour Selection, and for Shaped Select and Brush Select only while
+   * their "Only a colour" box is ticked.
+   * @param tool - The active tool.
+   */
+  syncColourFields(tool: ToolKind): void {
+    this.lastTool = tool;
+    const isLimitTicked = (selector: string): boolean => this.optionsBar.querySelector<HTMLInputElement>(selector)?.checked ?? false;
+    const usesShapeLimit =
+      (tool === "shape-select" && isLimitTicked("#shape-color-limit")) || (tool === "brush-select" && isLimitTicked("#brush-color-limit"));
+    const colourFields = this.optionsBar.querySelector<HTMLElement>("#select-color-fields");
+    if (colourFields) {
+      colourFields.hidden = !(tool === "color-select" || usesShapeLimit);
+    }
+    const colourSourceFields = this.optionsBar.querySelector<HTMLElement>("#select-color-source-fields");
+    if (colourSourceFields) {
+      colourSourceFields.hidden = !usesShapeLimit;
+    }
   }
 
   /**
@@ -98,12 +151,61 @@ export class SelectionController {
       if (!options.includeTransparentPixels) {
         limitMaskByAlpha(sourceMask, layerImage.pixels);
       }
-      const piece = this.projectToCanvasSelection(layer, sourceMask, document, options.featherRadius);
-      const combineMode = resolveCombineMode(options.combineMode, modifiers.isShiftHeld, modifiers.isAltHeld);
-      this.applySelection(combineSelections(document.selection, piece, combineMode));
+      const canvasMask = mapLayerMaskToCanvas(layer, sourceMask, document.widthPx, document.heightPx);
+      this.featherAndCombine(canvasMask, document, options, modifiers);
     } catch (error) {
-      this.reportStatus(`Selection failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+      this.reportStatus(`Selection failed: ${describeError(error)}`, "error");
     }
+  }
+
+  /**
+   * Shaped Select and Brush Select: takes the gesture's canvas mask, limits it
+   * to one colour when that tool's "Only a colour" box is ticked, then
+   * feathers it and merges it with the current selection.
+   * @param shapeMask - Canvas-sized mask of the shape or brush stroke (0..255).
+   * @param request - Where the gesture started and which colour-limit box applies.
+   */
+  commitShapeMask(shapeMask: Uint8Array, request: ShapeCommitRequest): void {
+    const document = this.store.getDocument();
+    try {
+      const options = this.readOptions();
+      const isColourLimited = this.optionsBar.querySelector<HTMLInputElement>(request.colourLimitInputId)?.checked ?? false;
+      const pieceMask = isColourLimited
+        ? this.limitShapeToColour(shapeMask, request, options, document)
+        : this.limitShapeToVisiblePixels(shapeMask, options, document);
+      if (pieceMask) {
+        this.featherAndCombine(pieceMask, document, options, request.modifiers);
+      }
+    } catch (error) {
+      this.reportStatus(`Selection failed: ${describeError(error)}`, "error");
+    }
+  }
+
+  /**
+   * Ctrl+click with Shaped Select or Brush Select: puts the active layer's
+   * colour under the pointer into the "Only a colour" swatch and makes the
+   * swatch the colour to match.
+   * @param documentPoint - Click position in document pixels.
+   */
+  pickLimitColourAt(documentPoint: Point): void {
+    const layer = this.findSampleLayer(this.store.getDocument());
+    const sourcePixel = layer ? mapDocumentPointToSourcePixel(layer, documentPoint) : null;
+    const layerImage = layer && sourcePixel ? this.renderer.readPixelSource(layer.pixelSourceId) : null;
+    if (!sourcePixel || !layerImage) {
+      this.reportStatus("Ctrl+click inside the selected layer to pick a colour.", "warning");
+      return;
+    }
+    const pickedColour = readPixelColor(layerImage, sourcePixel);
+    const swatch = this.optionsBar.querySelector<HTMLInputElement>("#select-limit-color");
+    if (swatch) {
+      swatch.value = formatHexColor(pickedColour);
+      swatch.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const sourceChoice = this.optionsBar.querySelector<HTMLSelectElement>("#select-color-source");
+    if (sourceChoice) {
+      sourceChoice.value = "swatch";
+    }
+    this.reportStatus(`Picked ${formatHexColor(pickedColour)} to match.`);
   }
 
   /** Selects the whole canvas (Ctrl+A). */
@@ -128,7 +230,7 @@ export class SelectionController {
       const alphaLimit = this.readOptions().includeTransparentPixels ? null : this.buildActiveLayerAlphaLimit(document);
       this.applySelection(invertSelection(document.selection, document.widthPx, document.heightPx, alphaLimit));
     } catch (error) {
-      this.reportStatus(`Invert failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+      this.reportStatus(`Invert failed: ${describeError(error)}`, "error");
     }
   }
 
@@ -138,14 +240,81 @@ export class SelectionController {
   }
 
   /**
-   * Maps a mask in the layer's pixels onto the canvas and feathers it there,
-   * so the feather radius is in canvas pixels whatever the layer's scale.
+   * Feathers a canvas mask (radius in canvas pixels, whatever the layer's
+   * scale), merges it with the current selection and stores the result.
    */
-  private projectToCanvasSelection(layer: ImageLayer, sourceMask: Uint8Array, document: ImageDocument, featherRadius: number): SelectionMask | null {
-    const canvasMask = mapLayerMaskToCanvas(layer, sourceMask, document.widthPx, document.heightPx);
+  private featherAndCombine(canvasMask: Uint8Array, document: ImageDocument, options: SelectionOptions, modifiers: SelectionModifiers): void {
     const canvasRect = { x: 0, y: 0, width: document.widthPx, height: document.heightPx };
-    const coverage = computeFillCoverage(canvasMask, document.widthPx, canvasRect, featherRadius);
-    return coverage ? createSelectionFromCoverage(coverage) : null;
+    const coverage = computeFillCoverage(canvasMask, document.widthPx, canvasRect, options.featherRadius);
+    const piece = coverage ? createSelectionFromCoverage(coverage) : null;
+    const combineMode = resolveCombineMode(options.combineMode, modifiers.isShiftHeld, modifiers.isAltHeld);
+    this.applySelection(combineSelections(document.selection, piece, combineMode));
+  }
+
+  /**
+   * "Only a colour": keeps the pixels inside the shape whose colour (on the
+   * active layer) matches the chosen colour. With Contiguous on, only those
+   * connected to the start point, or to the matching pixel nearest it when
+   * the start point lies outside the shape.
+   * @returns The limited canvas mask, or null when it cannot be computed (reason shown).
+   */
+  private limitShapeToColour(shapeMask: Uint8Array, request: ShapeCommitRequest, options: SelectionOptions, document: ImageDocument): Uint8Array | null {
+    const layer = this.findSampleLayer(document);
+    const layerImage = layer ? this.renderer.readPixelSource(layer.pixelSourceId) : null;
+    if (!layer || !layerImage) {
+      return null;
+    }
+    const targetColor = this.readLimitColour(layer, layerImage, request.samplePoint);
+    if (!targetColor) {
+      this.reportStatus("Start inside the selected layer, or Ctrl+click it to pick the colour to match.", "warning");
+      return null;
+    }
+    const region = computeFillRegion(layer);
+    const allowedMask = mapCanvasMaskToLayer(layer, shapeMask, document.widthPx, document.heightPx);
+    const preferredSeed = mapDocumentPointToSourcePixel(layer, request.seedPoint) ?? { x: region.x, y: region.y };
+    const seedPixel = options.fillOptions.contiguous
+      ? findNearestMatchingPixel(layerImage, region, allowedMask, targetColor, options.fillOptions.tolerance, preferredSeed)
+      : preferredSeed;
+    if (!seedPixel) {
+      return new Uint8Array(shapeMask.length);
+    }
+    const sourceMask = computeFillMask(layerImage, region, seedPixel, options.fillOptions, { allowedMask, targetColor });
+    if (!options.includeTransparentPixels) {
+      limitMaskByAlpha(sourceMask, layerImage.pixels);
+    }
+    return mapLayerMaskToCanvas(layer, sourceMask, document.widthPx, document.heightPx);
+  }
+
+  /**
+   * Plain shape: with "Transparent pixels" off, the shape is scaled by the
+   * active layer's alpha. Without an image layer to read, the shape is used as is.
+   */
+  private limitShapeToVisiblePixels(shapeMask: Uint8Array, options: SelectionOptions, document: ImageDocument): Uint8Array {
+    if (options.includeTransparentPixels) {
+      return shapeMask;
+    }
+    const alphaLimit = this.buildActiveLayerAlphaLimit(document);
+    if (alphaLimit) {
+      for (let pixelIndex = 0; pixelIndex < shapeMask.length; pixelIndex += 1) {
+        shapeMask[pixelIndex] = Math.round((shapeMask[pixelIndex]! * alphaLimit[pixelIndex]!) / 255);
+      }
+    }
+    return shapeMask;
+  }
+
+  /**
+   * The colour "Only a colour" matches: the swatch when "Swatch colour" is
+   * chosen, otherwise the active layer's colour under the start point.
+   * @returns The colour, or null when the start point is outside the layer.
+   */
+  private readLimitColour(layer: ImageLayer, layerImage: RgbaImage, samplePoint: Point): RgbaColor | null {
+    const sourceChoice = this.optionsBar.querySelector<HTMLSelectElement>("#select-color-source")?.value;
+    const swatch = this.optionsBar.querySelector<HTMLInputElement>("#select-limit-color");
+    if (sourceChoice === "swatch" && swatch) {
+      return parseHexColor(swatch.value);
+    }
+    const samplePixel = mapDocumentPointToSourcePixel(layer, samplePoint);
+    return samplePixel ? readPixelColor(layerImage, samplePixel) : null;
   }
 
   /**
@@ -219,4 +388,9 @@ export class SelectionController {
       });
     }
   }
+}
+
+/** @returns A readable message for anything thrown. */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
