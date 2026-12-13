@@ -48,6 +48,8 @@ import {
   type RgbaColor,
 } from "./document/flood-fill";
 import { AppSettings, bindSettingsDialog } from "./ui/app-settings";
+import { ColorLibrary } from "./ui/color-library";
+import { ColorPopover } from "./ui/color-popover";
 import { decodeImageBytes, getFileStem } from "./io/image-decoder";
 import { encodePngRgba8 } from "./io/png-encoder";
 import { createFileAccess, readBrowserFiles, type FileAccess, type PickedFile, type SaveFileType } from "./platform/file-access";
@@ -86,6 +88,8 @@ export interface AppElements {
   readonly canvasSizeDialog: HTMLDialogElement;
   readonly settingsDialog: HTMLDialogElement;
   readonly exportDialog: HTMLDialogElement;
+  /** Shared colour popover (recent colours and palettes). */
+  readonly colorPopover: HTMLElement;
 }
 
 /** Tolerance used when the field is empty or not a number (Photoshop's default). */
@@ -107,6 +111,7 @@ export class PhotoshopLiteApp {
   private readonly canvasSizeDialog: CanvasSizeDialog;
   private readonly exportDialog: ExportDialog;
   private readonly settings = new AppSettings();
+  private readonly colorPopover: ColorPopover;
   private readonly openSettingsDialog: () => void;
   private readonly optionsBar: HTMLElement;
   private pixelSourceSequence = 0;
@@ -125,11 +130,13 @@ export class PhotoshopLiteApp {
     this.renderer = new WebGLRenderer(elements.viewport.canvas);
     this.store.setPixelPatchTarget(this.renderer);
     this.statusBar = new StatusBar(elements.statusBar);
+    this.colorPopover = new ColorPopover(elements.colorPopover, new ColorLibrary());
     this.layerPanel = new LayerPanel(elements.layerPanel, this.store, {
       createBlankLayer: () => this.addBlankLayer(),
       createColorLayer: () => this.addColorLayer(),
       mergeLayers: (selectedIds) => this.mergeLayers(selectedIds),
       showMessage: (message) => this.statusBar.showMessage(message, "warning"),
+      openColorChooser: (input, anchor) => this.colorPopover.open(input, anchor),
     });
     this.viewport = new ViewportController(elements.viewport, this.store, this.renderer, this.toolState, (droppedFiles) =>
       this.enqueueImport(() => readBrowserFiles(droppedFiles)),
@@ -156,6 +163,7 @@ export class PhotoshopLiteApp {
     this.exportDialog = new ExportDialog(elements.exportDialog);
     this.openSettingsDialog = bindSettingsDialog(elements.settingsDialog, this.settings);
     this.optionsBar = elements.optionsBar;
+    this.attachColorPopover(elements);
     this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
     this.viewport.setBlockedActionHandler((message) => this.statusBar.showMessage(message, "warning"));
     this.toolState.subscribe(() => this.syncToolButtons(elements.toolBar, elements.optionsBar));
@@ -826,6 +834,27 @@ export class PhotoshopLiteApp {
       const action = actionName ? actions[actionName] : undefined;
       action?.();
     });
+  }
+
+  /**
+   * Routes every colour swatch through the shared colour popover, so all of
+   * them share one recent-colours list and the palettes. Throws if a swatch
+   * is missing, like other required elements.
+   * @param elements - DOM elements.
+   */
+  private attachColorPopover(elements: AppElements): void {
+    const requireColorInput = (container: HTMLElement, selector: string): HTMLInputElement => {
+      const input = container.querySelector<HTMLInputElement>(selector);
+      if (!input) {
+        throw new Error(`Missing colour input ${selector}`);
+      }
+      return input;
+    };
+    // Paint Bucket colour (also the starting colour of new colour layers, and the future brush colour).
+    this.colorPopover.bindSwatchInput(requireColorInput(elements.optionsBar, "#fill-color"));
+    this.colorPopover.bindSwatchInput(requireColorInput(elements.exportDialog, '[data-role="jpeg-background"]'));
+    // The colour layer input is hidden; the layer panel opens the popover for it.
+    this.colorPopover.trackInput(elements.layerPanel.colorInput);
   }
 
   /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket). */

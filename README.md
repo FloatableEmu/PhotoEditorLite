@@ -19,6 +19,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | SVG import (rasterized at a chosen size) | Done |
 | Export dialog: PNG, JPG (background colour, default #FFFFFF, and quality) and SVG (one image layer per layer) | Done (see "Exporting") |
 | Layer menu: lock, new blank layer, colour layers, nested groups | Done (see "Layer menu") |
+| Colour popover: 10 recent colours and up to 10 named palettes, shared by every colour swatch | Done (see "Choosing colours") |
 
 ## Run it on Windows
 
@@ -86,6 +87,17 @@ Open it with the **⋯** button at the top of the Layers panel, or right-click a
   - The result keeps everything the layers draw, including parts past the canvas edge, and takes the name and stack position of the topmost merged layer.
   - Colour layers and groups are flattened as they look (a colour layer stops being live). Hidden layers are dropped. Lock doesn't block a merge, and the result is unlocked.
   - Merging is permanent pixel work: rotated, skewed or distorted layers are resampled into the result. It is one undo step.
+
+## Choosing colours
+
+Every colour swatch (Paint Bucket colour, a colour layer's swatch or **Change colour…**, and the JPG background) opens the same colour popover:
+
+- **Recent**: the last 10 colours you picked, newest on the left. Picking a colour that is already there moves it to the front. Until you pick one, it shows white and black. All swatches share this one list.
+- **Hex**: type a colour such as `#FFA500` (or `FFA500`, or `#FA0`) and press Enter.
+- **More colours…** opens the Windows colour picker for an exact colour. A colour you pick there counts as recent too.
+- **Palette**: choose a palette from the list and click a swatch to use it. The **⋯** menu has New palette, Duplicate, Rename, Reset to default and Delete. You can have up to 10 palettes. The Default palette can be edited and reset, but not deleted.
+  - **+** adds the current colour (up to 20 colours per palette). Right-click a swatch to **Replace with current colour** or **Remove** it (a palette keeps at least one). Drag swatches to reorder them.
+- Recent colours and palettes are saved, so they are still there next time.
 
 ## Tool bar
 

@@ -42,7 +42,7 @@ export interface LayerPanelElements {
   readonly menuButton: HTMLButtonElement;
   /** Menu holding one button per command (data-layer-command). */
   readonly menu: HTMLElement;
-  /** Hidden colour picker used by "Change colour…". */
+  /** Hidden colour input edited by "Change colour…" through the colour popover. */
   readonly colorInput: HTMLInputElement;
 }
 
@@ -56,6 +56,11 @@ export interface LayerPanelHooks {
   readonly mergeLayers: (selectedIds: readonly LayerId[]) => void;
   /** Explains why a command did nothing. */
   readonly showMessage: (message: string) => void;
+  /**
+   * Opens the shared colour popover on the hidden colour input, placed next to an anchor.
+   * The popover fires "input" and "change" on the input like the system picker would.
+   */
+  readonly openColorChooser: (input: HTMLInputElement, anchor: Element) => void;
 }
 
 /** Commands of the layer menu, as written in data-layer-command. */
@@ -510,12 +515,9 @@ export class LayerPanel {
     this.colorTargetLayerId = activeLayer.id;
     this.colorGestureSequence += 1;
     colorInput.value = formatHexColor(activeLayer.color);
-    try {
-      colorInput.showPicker();
-    } catch {
-      // Older engines, or no user activation: clicking the input opens the picker too.
-      colorInput.click();
-    }
+    // The list may have been rebuilt by selecting the layer, so look the swatch up now.
+    const swatchElement = this.elements.layerList.querySelector(`[data-edit-color="${CSS.escape(activeLayer.id)}"]`);
+    this.hooks.openColorChooser(colorInput, swatchElement ?? this.elements.menuButton);
   }
 
   /** Live-updates the colour layer while the picker is open; one picker session is one undo step. */

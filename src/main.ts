@@ -60,6 +60,7 @@ function startApp(): void {
       canvasSizeDialog: requireElement<HTMLDialogElement>("canvas-size-dialog"),
       settingsDialog: requireElement<HTMLDialogElement>("settings-dialog"),
       exportDialog: requireElement<HTMLDialogElement>("export-dialog"),
+      colorPopover: requireElement<HTMLElement>("color-popover"),
     });
   } catch (error) {
     const dropHint = requireElement<HTMLElement>("drop-hint");

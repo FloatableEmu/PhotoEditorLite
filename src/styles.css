@@ -101,3 +101,20 @@ button:disabled { opacity: 0.4; cursor: default; }
 .anchor-grid button { width: 18px; height: 18px; padding: 0; }
 .anchor-grid button.selected { background: var(--accent); }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
+.color-popover { position: fixed; z-index: 30; display: grid; gap: 6px; width: 268px; padding: 8px; background: #2e2e2e; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55); }
+.color-popover[hidden] { display: none; }
+.color-popover h3 { margin: 2px 0 0; font-size: 11px; font-weight: normal; text-transform: uppercase; letter-spacing: 0.05em; color: #999; }
+.color-popover-row { display: flex; gap: 6px; align-items: center; }
+.color-popover-row label { display: flex; gap: 4px; align-items: center; }
+.color-popover-row select, .color-popover-row input[data-role="palette-name"] { flex: 1; min-width: 0; }
+.color-popover-row input[hidden], .color-popover-row select[hidden] { display: none; }
+.color-popover input[data-role="hex"] { width: 68px; font-family: ui-monospace, Consolas, monospace; }
+.color-popover input[aria-invalid="true"] { outline: 1px solid #e05050; }
+.color-popover-current { flex: none; width: 22px; height: 22px; border: 1px solid #888; border-radius: 3px; }
+.color-popover-menu-button { padding: 0 8px; }
+.color-popover button[data-role="more"] { white-space: nowrap; padding: 4px 8px; margin-left: auto; }
+.color-swatch-row, .color-swatch-grid { display: grid; grid-template-columns: repeat(10, 20px); gap: 4px; }
+.color-swatch-button, .color-swatch-add { width: 20px; height: 20px; padding: 0; border: 1px solid #777; border-radius: 3px; }
+.color-swatch-button:hover, .color-swatch-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.color-swatch-add { background: none; line-height: 16px; }
+.color-popover-menu { z-index: 31; }
