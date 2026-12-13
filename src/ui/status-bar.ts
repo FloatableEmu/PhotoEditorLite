@@ -38,7 +38,10 @@ export class StatusBar {
     // Groups are containers, so only layers that draw something are counted.
     const layerCount = countDrawableLayers(document);
     const layerLabel = layerCount === 1 ? "layer" : "layers";
-    this.summaryElement.textContent = `${document.widthPx} × ${document.heightPx} px · ${zoomPercent}% · ${layerCount} ${layerLabel}`;
+    const selectionLabel = document.selection
+      ? ` · Selection ${document.selection.bounds.width} × ${document.selection.bounds.height} px`
+      : "";
+    this.summaryElement.textContent = `${document.widthPx} × ${document.heightPx} px · ${zoomPercent}% · ${layerCount} ${layerLabel}${selectionLabel}`;
     const memoryMegabytes = (pixelMemoryBytes / 1024 ** 2).toFixed(1);
     this.memoryElement.textContent = `Image memory: ${memoryMegabytes} MB`;
     this.memoryElement.className = pixelMemoryBytes > PIXEL_MEMORY_WARNING_BYTES ? "warning" : "";

@@ -8,6 +8,7 @@
  * the same source without duplicating memory.
  */
 import { createQuadFromRect, type Quad, type Rect } from "./geometry";
+import type { SelectionMask } from "./selection-mask";
 
 export type LayerId = string;
 export type PixelSourceId = string;
@@ -71,6 +72,8 @@ export interface ImageDocument {
   /** Top level of the layer tree. Index 0 is the bottom of the stack; the last entry is drawn on top. */
   readonly layers: readonly LayerNode[];
   readonly activeLayerId: LayerId | null;
+  /** The selected area of the canvas, or null when nothing is selected (tools then act on everything). */
+  readonly selection: SelectionMask | null;
 }
 
 /** Canvas size used until the first image defines it. */
@@ -96,7 +99,7 @@ export function generateLayerId(): LayerId {
  * @returns The new document.
  */
 export function createEmptyDocument(widthPx = DEFAULT_DOCUMENT_WIDTH, heightPx = DEFAULT_DOCUMENT_HEIGHT): ImageDocument {
-  return { widthPx, heightPx, layers: [], activeLayerId: null };
+  return { widthPx, heightPx, layers: [], activeLayerId: null, selection: null };
 }
 
 /** Inputs needed to create an image layer. */

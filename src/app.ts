@@ -64,6 +64,8 @@ import {
 import { ExportDialog, type ExportChoice } from "./ui/export-dialog";
 import { confirmDestructiveAction } from "./platform/confirm-dialog";
 import { WebGLRenderer } from "./render/webgl-renderer";
+import { readWholeNumberInput } from "./ui/form-inputs";
+import { SelectionController } from "./ui/selection-controller";
 import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
 import { StatusBar } from "./ui/status-bar";
 import { AssetPanel, type AssetPanelElements } from "./ui/asset-panel";
@@ -114,6 +116,7 @@ export class PhotoshopLiteApp {
   private readonly colorPopover: ColorPopover;
   private readonly openSettingsDialog: () => void;
   private readonly optionsBar: HTMLElement;
+  private readonly selectionController: SelectionController;
   private pixelSourceSequence = 0;
   private importBatchSequence = 0;
   private readonly undoButton: HTMLButtonElement | null;
@@ -163,6 +166,10 @@ export class PhotoshopLiteApp {
     this.exportDialog = new ExportDialog(elements.exportDialog);
     this.openSettingsDialog = bindSettingsDialog(elements.settingsDialog, this.settings);
     this.optionsBar = elements.optionsBar;
+    this.selectionController = new SelectionController(this.store, this.renderer, elements.optionsBar, (message, kind) =>
+      this.statusBar.showMessage(message, kind),
+    );
+    this.viewport.setColorSelectHandler((documentPoint, modifiers) => this.selectionController.selectMatchingColourAt(documentPoint, modifiers));
     this.attachColorPopover(elements);
     this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
     this.viewport.setBlockedActionHandler((message) => this.statusBar.showMessage(message, "warning"));
@@ -237,6 +244,10 @@ export class PhotoshopLiteApp {
     const transformOptions = optionsBar.querySelector<HTMLElement>("#transform-options");
     if (transformOptions) {
       transformOptions.hidden = activeTool !== "transform";
+    }
+    const colorSelectOptions = optionsBar.querySelector<HTMLElement>("#color-select-options");
+    if (colorSelectOptions) {
+      colorSelectOptions.hidden = activeTool !== "color-select";
     }
   }
 
@@ -489,7 +500,7 @@ export class PhotoshopLiteApp {
   /** @returns Memory held only for undo/redo: textures the current document no longer uses, plus pixel patches. */
   private measureHistoryMemoryBytes(): number {
     const currentSources = collectReferencedPixelSources(this.store.getDocument());
-    return this.renderer.getPixelMemoryBytes(currentSources) + this.store.getPatchMemoryBytes();
+    return this.renderer.getPixelMemoryBytes(currentSources) + this.store.getPatchMemoryBytes() + this.store.getHistorySelectionBytes();
   }
 
   /** @returns A new, unused pixel source id. */
@@ -817,6 +828,9 @@ export class PhotoshopLiteApp {
       "reset-transform": () => this.resetActiveLayerTransform(),
       "open-canvas-size": () => void this.openCanvasSizeDialog(),
       "open-settings": () => this.openSettingsDialog(),
+      "select-all": () => this.selectionController.selectAll(),
+      deselect: () => this.selectionController.deselect(),
+      "invert-selection": () => this.selectionController.invert(),
     };
     toolbar.addEventListener("click", (event) => {
       const clickedElement = event.target as HTMLElement;
@@ -857,7 +871,7 @@ export class PhotoshopLiteApp {
     this.colorPopover.trackInput(elements.layerPanel.colorInput);
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket). */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert). */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -880,6 +894,10 @@ export class PhotoshopLiteApp {
         g: () => this.toolState.setTool("fill"),
         m: () => this.toolState.setTool("move"),
         "Ctrl+t": () => this.toolState.setTool("transform"),
+        w: () => this.toolState.setTool("color-select"),
+        "Ctrl+a": () => this.selectionController.selectAll(),
+        "Ctrl+d": () => this.selectionController.deselect(),
+        "Ctrl+i": () => event.shiftKey && this.selectionController.invert(),
       };
       const shortcut = shortcuts[shortcutKey];
       if (shortcut) {
@@ -911,22 +929,6 @@ function intersectWithCanvas(rect: Rect, document: ImageDocument): Rect | null {
   const right = Math.min(document.widthPx, rect.x + rect.width);
   const bottom = Math.min(document.heightPx, rect.y + rect.height);
   return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
-}
-
-/**
- * Reads a whole number from a number field, clamped to a range.
- * @param input - Field to read (may be missing).
- * @param minimum - Smallest allowed value.
- * @param maximum - Largest allowed value.
- * @param fallback - Used when the field is missing, empty or not a number.
- * @returns The value.
- */
-function readWholeNumberInput(input: HTMLInputElement | null, minimum: number, maximum: number, fallback: number): number {
-  const typedValue = Math.round(Number(input?.value));
-  if (!input || input.value.trim() === "" || !Number.isFinite(typedValue)) {
-    return fallback;
-  }
-  return Math.min(maximum, Math.max(minimum, typedValue));
 }
 
 /**

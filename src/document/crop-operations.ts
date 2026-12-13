@@ -8,6 +8,7 @@
  *   it shows) and moves its quad to match. Dragging back out restores pixels,
  *   up to the full source image.
  */
+import { translateAndClipSelection } from "./selection-mask";
 import {
   applyMatrixToPoint,
   computeUnitSquareToQuadMatrix,
@@ -43,7 +44,9 @@ export function cropCanvasToRect(document: ImageDocument, cropRect: Rect): Image
     ...layer,
     cornerQuad: translateQuad(layer.cornerQuad, -roundedRect.x, -roundedRect.y),
   }));
-  return { ...shifted, widthPx: roundedRect.width, heightPx: roundedRect.height };
+  // The selection stays over the same pixels: it moves with the origin and is cut at the new edges.
+  const selection = translateAndClipSelection(document.selection, -roundedRect.x, -roundedRect.y, roundedRect.width, roundedRect.height);
+  return { ...shifted, widthPx: roundedRect.width, heightPx: roundedRect.height, selection };
 }
 
 /**
