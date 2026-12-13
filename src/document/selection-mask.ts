@@ -235,6 +235,44 @@ export function mapLayerMaskToCanvas(layer: ImageLayer, sourceMask: Uint8Array, 
 }
 
 /**
+ * The reverse of mapLayerMaskToCanvas: reads a canvas mask into a layer's
+ * own pixels. Each layer pixel inside the crop takes the canvas value under
+ * its centre; pixels outside the crop or off the canvas get 0.
+ * @param layer - Layer to map into.
+ * @param canvasMask - canvasWidth * canvasHeight bytes.
+ * @param canvasWidth - Canvas width in pixels.
+ * @param canvasHeight - Canvas height in pixels.
+ * @returns layer.sourceWidth * layer.sourceHeight bytes.
+ */
+export function mapCanvasMaskToLayer(layer: ImageLayer, canvasMask: Uint8Array, canvasWidth: number, canvasHeight: number): Uint8Array {
+  const sourceMask = new Uint8Array(layer.sourceWidth * layer.sourceHeight);
+  const unitToCanvas = computeUnitSquareToQuadMatrix(layer.cornerQuad);
+  if (!unitToCanvas) {
+    return sourceMask;
+  }
+  const crop = layer.sourceCrop;
+  const firstColumn = Math.max(0, Math.floor(crop.x));
+  const lastColumn = Math.min(layer.sourceWidth, Math.ceil(crop.x + crop.width)) - 1;
+  const firstRow = Math.max(0, Math.floor(crop.y));
+  const lastRow = Math.min(layer.sourceHeight, Math.ceil(crop.y + crop.height)) - 1;
+  for (let sourceY = firstRow; sourceY <= lastRow; sourceY += 1) {
+    for (let sourceX = firstColumn; sourceX <= lastColumn; sourceX += 1) {
+      const unitPoint = { x: (sourceX + 0.5 - crop.x) / crop.width, y: (sourceY + 0.5 - crop.y) / crop.height };
+      const canvasPoint = applyMatrixToPoint(unitToCanvas, unitPoint);
+      if (!canvasPoint) {
+        continue;
+      }
+      const canvasX = Math.floor(canvasPoint.x);
+      const canvasY = Math.floor(canvasPoint.y);
+      if (canvasX >= 0 && canvasY >= 0 && canvasX < canvasWidth && canvasY < canvasHeight) {
+        sourceMask[sourceY * layer.sourceWidth + sourceX] = canvasMask[canvasY * canvasWidth + canvasX]!;
+      }
+    }
+  }
+  return sourceMask;
+}
+
+/**
  * Scales a mask by the alpha of the pixels it covers, so fully transparent
  * pixels drop out and half-transparent ones are half selected
  * ("Include transparent pixels" off).

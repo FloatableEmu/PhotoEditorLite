@@ -66,6 +66,7 @@ import { confirmDestructiveAction } from "./platform/confirm-dialog";
 import { WebGLRenderer } from "./render/webgl-renderer";
 import { readWholeNumberInput } from "./ui/form-inputs";
 import { SelectionController } from "./ui/selection-controller";
+import { SelectionInteraction } from "./ui/selection-interaction";
 import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
 import { StatusBar } from "./ui/status-bar";
 import { AssetPanel, type AssetPanelElements } from "./ui/asset-panel";
@@ -170,6 +171,9 @@ export class PhotoshopLiteApp {
       this.statusBar.showMessage(message, kind),
     );
     this.viewport.setColorSelectHandler((documentPoint, modifiers) => this.selectionController.selectMatchingColourAt(documentPoint, modifiers));
+    this.viewport.setToolInteraction(
+      new SelectionInteraction(this.store, this.selectionController, elements.optionsBar, () => this.toolState.getTool()),
+    );
     this.attachColorPopover(elements);
     this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
     this.viewport.setBlockedActionHandler((message) => this.statusBar.showMessage(message, "warning"));
@@ -245,10 +249,11 @@ export class PhotoshopLiteApp {
     if (transformOptions) {
       transformOptions.hidden = activeTool !== "transform";
     }
-    const colorSelectOptions = optionsBar.querySelector<HTMLElement>("#color-select-options");
-    if (colorSelectOptions) {
-      colorSelectOptions.hidden = activeTool !== "color-select";
+    // Option groups shared by several tools list them in data-for-tools.
+    for (const toolSpecificElement of optionsBar.querySelectorAll<HTMLElement>("[data-for-tools]")) {
+      toolSpecificElement.hidden = !(toolSpecificElement.dataset.forTools ?? "").split(" ").includes(activeTool);
     }
+    this.selectionController.syncColourFields(activeTool);
   }
 
   /**
@@ -867,11 +872,13 @@ export class PhotoshopLiteApp {
     // Paint Bucket colour (also the starting colour of new colour layers, and the future brush colour).
     this.colorPopover.bindSwatchInput(requireColorInput(elements.optionsBar, "#fill-color"));
     this.colorPopover.bindSwatchInput(requireColorInput(elements.exportDialog, '[data-role="jpeg-background"]'));
+    // Colour that Shaped Select and Brush Select match when "Swatch colour" is chosen.
+    this.colorPopover.bindSwatchInput(requireColorInput(elements.optionsBar, "#select-limit-color"));
     // The colour layer input is hidden; the layer panel opens the popover for it.
     this.colorPopover.trackInput(elements.layerPanel.colorInput);
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert). */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert). */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -895,6 +902,8 @@ export class PhotoshopLiteApp {
         m: () => this.toolState.setTool("move"),
         "Ctrl+t": () => this.toolState.setTool("transform"),
         w: () => this.toolState.setTool("color-select"),
+        s: () => this.toolState.setTool("shape-select"),
+        q: () => this.toolState.setTool("brush-select"),
         "Ctrl+a": () => this.selectionController.selectAll(),
         "Ctrl+d": () => this.selectionController.deselect(),
         "Ctrl+i": () => event.shiftKey && this.selectionController.invert(),

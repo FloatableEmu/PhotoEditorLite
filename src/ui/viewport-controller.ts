@@ -30,6 +30,7 @@ import {
   type ViewTransform,
 } from "../render/view-transform";
 import type { SelectionModifiers } from "./selection-controller";
+import type { CanvasToolInteraction } from "./selection-interaction";
 import type { ToolState } from "./tool-state";
 import { ASSET_DRAG_MIME_TYPE } from "./asset-panel";
 import {
@@ -60,6 +61,8 @@ export interface ViewportElements {
 /** In-progress pointer gesture. */
 type PointerGesture =
   | { readonly kind: "pan"; readonly pointerId: number; readonly startScreen: Point; readonly startView: ViewTransform }
+  /** A drag owned by a tool interaction (Shaped Select, Brush Select). */
+  | { readonly kind: "tool-interaction"; readonly pointerId: number }
   | {
       readonly kind: "move-layer";
       readonly pointerId: number;
@@ -107,6 +110,8 @@ export class ViewportController {
   private assetDropHandler: ((assetIndex: number, documentPoint: Point) => void) | null = null;
   /** Handles Paint Bucket clicks. */
   private fillHandler: ((documentPoint: Point) => void) | null = null;
+  /** Tools that run their own gestures (selection shapes and brush). */
+  private toolInteraction: CanvasToolInteraction | null = null;
   /** Redraw timer for the marching ants, running only while something is selected. */
   private marchingAntsTimer: number | null = null;
   private colorSelectHandler: ((documentPoint: Point, modifiers: SelectionModifiers) => void) | null = null;
@@ -224,6 +229,9 @@ export class ViewportController {
   private updateSelectionOutline(): void {
     const overlay = this.elements.overlay;
     overlay.replaceChildren();
+    if (this.toolInteraction?.handlesTool(this.toolState.getTool())) {
+      this.toolInteraction.drawOverlay(overlay, (documentPoint) => documentToScreen(this.view, documentPoint), this.view.zoom);
+    }
     const activeNode = this.findActiveVisibleNode();
     const document = this.store.getDocument();
     const gesture = this.activeGesture;
@@ -359,6 +367,9 @@ export class ViewportController {
       if (finishedGesture?.pointerId === event.pointerId) {
         this.activeGesture = null;
         container.releasePointerCapture(event.pointerId);
+        if (finishedGesture.kind === "tool-interaction") {
+          this.finishToolInteraction(event);
+        }
       }
     };
     container.addEventListener("pointerup", finishGesture);
@@ -382,6 +393,14 @@ export class ViewportController {
       return;
     }
     const documentPoint = screenToDocument(this.view, screenPoint);
+    if (this.toolInteraction?.handlesTool(this.toolState.getTool())) {
+      if (this.toolInteraction.pointerDown(documentPoint, event)) {
+        this.activeGesture = { kind: "tool-interaction", pointerId: event.pointerId };
+        this.elements.container.setPointerCapture(event.pointerId);
+      }
+      this.requestRender();
+      return;
+    }
     if (this.toolState.getTool() === "transform" && this.tryStartTransformGesture(event, screenPoint, documentPoint)) {
       return;
     }
@@ -538,11 +557,21 @@ export class ViewportController {
   private handlePointerMove(event: PointerEvent): void {
     const gesture = this.activeGesture;
     const screenPoint = this.getScreenPoint(event);
+    const interactionOwnsTool = this.toolInteraction?.handlesTool(this.toolState.getTool()) ?? false;
     if (!gesture) {
       this.updateHoverCursor(screenPoint);
+      if (interactionOwnsTool) {
+        this.toolInteraction?.pointerMove(screenToDocument(this.view, screenPoint), event);
+        this.requestRender();
+      }
       return;
     }
     if (gesture.pointerId !== event.pointerId) {
+      return;
+    }
+    if (gesture.kind === "tool-interaction") {
+      this.toolInteraction?.pointerMove(screenToDocument(this.view, screenPoint), event);
+      this.requestRender();
       return;
     }
     if (gesture.kind === "layer-crop") {
@@ -594,7 +623,7 @@ export class ViewportController {
     const container = this.elements.container;
     const document = this.store.getDocument();
     const activeNode = this.findActiveVisibleNode();
-    if (["crop", "fill", "color-select"].includes(this.toolState.getTool())) {
+    if (["crop", "fill", "color-select", "shape-select", "brush-select"].includes(this.toolState.getTool())) {
       container.style.cursor = "crosshair";
       return;
     }
@@ -634,6 +663,11 @@ export class ViewportController {
         this.isSpaceHeld = true;
         event.preventDefault();
       }
+      const interaction = this.toolInteraction;
+      if (interaction?.handlesTool(this.toolState.getTool()) && !isKeyboardOwnedByControl(event.target) && interaction.keyDown(event)) {
+        event.preventDefault();
+        this.requestRender();
+      }
     });
     window.addEventListener("keyup", (event) => {
       if (event.code === "Space") {
@@ -651,6 +685,28 @@ export class ViewportController {
    */
   setAssetDropHandler(handler: (assetIndex: number, documentPoint: Point) => void): void {
     this.assetDropHandler = handler;
+  }
+
+  /**
+   * Lets a tool run its own pointer gestures and draw on the overlay.
+   * @param interaction - Handles the tools it reports in handlesTool().
+   */
+  setToolInteraction(interaction: CanvasToolInteraction): void {
+    this.toolInteraction = interaction;
+    this.toolState.subscribe(() => {
+      interaction.cancel();
+      this.requestRender();
+    });
+  }
+
+  /** Passes a pointer release (or cancel) to the tool interaction. */
+  private finishToolInteraction(event: PointerEvent): void {
+    if (event.type === "pointercancel") {
+      this.toolInteraction?.cancel();
+    } else {
+      this.toolInteraction?.pointerUp(screenToDocument(this.view, this.getScreenPoint(event)), event);
+    }
+    this.requestRender();
   }
 
   /**

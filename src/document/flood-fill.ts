@@ -87,13 +87,22 @@ export function computeFillRegion(layer: ImageLayer): Rect {
  * @param region - Integer rectangle the fill is limited to.
  * @param seed - Clicked pixel (must lie inside region).
  * @param options - Tolerance, contiguous mode and edge blend.
+ * @param constraints - Optional allowed area and colour override (selection tools).
  * @returns One byte per image pixel: 0 = keep, FULL_FILL_STRENGTH = fill, between = partial.
  */
-export function computeFillMask(image: RgbaImage, region: Rect, seed: Point, options: FillOptions): Uint8Array {
+export function computeFillMask(
+  image: RgbaImage,
+  region: Rect,
+  seed: Point,
+  options: FillOptions,
+  constraints: FillMaskConstraints = {},
+): Uint8Array {
   const mask = new Uint8Array(image.width * image.height);
-  const targetColor = readPixel(image.pixels, seed.y * image.width + seed.x);
+  const targetColor = constraints.targetColor ?? readPixel(image.pixels, seed.y * image.width + seed.x);
+  const allowedMask = constraints.allowedMask;
   const distanceTo = (pixelIndex: number): number => computeColorDistance(image.pixels, pixelIndex, targetColor);
-  const isMatch = (pixelIndex: number): boolean => distanceTo(pixelIndex) <= options.tolerance;
+  const isMatch = (pixelIndex: number): boolean =>
+    distanceTo(pixelIndex) <= options.tolerance && (!allowedMask || allowedMask[pixelIndex]! > 0);
   if (options.contiguous) {
     fillContiguousRuns(image.width, region, seed, mask, isMatch);
   } else {
@@ -106,7 +115,67 @@ export function computeFillMask(image: RgbaImage, region: Rect, seed: Point, opt
   if (options.edgeBlend > 0) {
     addEdgeBlend(image.width, region, mask, distanceTo, options);
   }
+  if (allowedMask) {
+    scaleMaskByAllowed(mask, allowedMask);
+  }
   return mask;
+}
+
+/** Optional limits for computeFillMask, used by the selection tools. */
+export interface FillMaskConstraints {
+  /**
+   * One byte per image pixel: only pixels above 0 may match, and the result
+   * is scaled by these values (a soft-edged shape gives a soft-edged result).
+   */
+  readonly allowedMask?: Uint8Array;
+  /** Colour to match instead of the seed pixel's own colour. */
+  readonly targetColor?: RgbaColor;
+}
+
+/**
+ * Finds the pixel closest to a point that is allowed and matches a colour,
+ * so a contiguous selection can start inside a shape even when the point
+ * the user pressed lies outside it (an ellipse dragged from its corner).
+ * @param image - Layer pixels.
+ * @param region - Rectangle to search.
+ * @param allowedMask - One byte per image pixel; 0 = not allowed.
+ * @param targetColor - Colour to match.
+ * @param tolerance - Largest colour distance that matches.
+ * @param point - Preferred position, in image pixels.
+ * @returns The nearest such pixel, or null when none matches.
+ */
+export function findNearestMatchingPixel(
+  image: RgbaImage,
+  region: Rect,
+  allowedMask: Uint8Array,
+  targetColor: RgbaColor,
+  tolerance: number,
+  point: Point,
+): Point | null {
+  let nearest: Point | null = null;
+  let nearestDistanceSquared = Number.POSITIVE_INFINITY;
+  forEachRegionPixel(image.width, region, (pixelIndex) => {
+    if (!allowedMask[pixelIndex] || computeColorDistance(image.pixels, pixelIndex, targetColor) > tolerance) {
+      return;
+    }
+    const pixelX = pixelIndex % image.width;
+    const pixelY = (pixelIndex - pixelX) / image.width;
+    const distanceSquared = (pixelX - point.x) ** 2 + (pixelY - point.y) ** 2;
+    if (distanceSquared < nearestDistanceSquared) {
+      nearestDistanceSquared = distanceSquared;
+      nearest = { x: pixelX, y: pixelY };
+    }
+  });
+  return nearest;
+}
+
+/** Multiplies each mask value by the allowed value (both 0..255). */
+function scaleMaskByAllowed(mask: Uint8Array, allowedMask: Uint8Array): void {
+  for (let pixelIndex = 0; pixelIndex < mask.length; pixelIndex += 1) {
+    if (mask[pixelIndex]) {
+      mask[pixelIndex] = Math.round((mask[pixelIndex]! * allowedMask[pixelIndex]!) / FULL_FILL_STRENGTH);
+    }
+  }
 }
 
 /**

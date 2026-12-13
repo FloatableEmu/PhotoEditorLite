@@ -15,7 +15,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Done (see "Using the Crop tool") |
 | Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
-| Selection: Matching Colour Selection, Select All, Deselect, Invert | Done (see "Selecting"); tools don't use the selection yet |
+| Selection: Matching Colour, Shaped Select, Brush Select, Select All, Deselect, Invert | Done (see "Selecting"); tools don't use the selection yet |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
 | Export dialog: PNG, JPG (background colour, default #FFFFFF, and quality) and SVG (one image layer per layer) | Done (see "Exporting") |
@@ -102,7 +102,7 @@ Every colour swatch (Paint Bucket colour, a colour layer's swatch or **Change co
 
 ## Tool bar
 
-The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**), Matching Colour Selection (**W**). The selected tool's options appear in the bar under the top toolbar.
+The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**), Matching Colour Selection (**W**), Shaped Select (**S**), Brush Select (**Q**). The selected tool's options appear in the bar under the top toolbar.
 
 ## Using the Crop tool
 
@@ -141,6 +141,19 @@ The selection is the area that later tools will work on. It is shown with marchi
 - **New / Add / Subtract / Intersect** choose how a click combines with the current selection. Holding **Shift** adds, **Alt** subtracts, **Shift+Alt** intersects.
 - **Tolerance**, **Contiguous**, **Edge blend** and **Feather** work like the Paint Bucket's. Feather is measured in canvas pixels.
 - **Transparent pixels** off: fully transparent pixels are never selected, and half-transparent ones are half selected.
+
+**Shaped Select (S):** pick a shape in the options bar.
+
+- **Rectangle / Ellipse:** drag. Shift keeps it square or round, Alt draws from the centre.
+- **Lasso:** drag freehand; releasing closes the shape.
+- **Polygon:** click each corner. Double-click, press Enter, or click the first corner to close. Backspace removes the last corner, Esc cancels.
+- A click without a drag deselects (in New mode).
+
+**Brush Select (Q):** paint the selection. **Size** (also **[** and **]**) and **Hardness** (100 = hard edge, lower = softer).
+
+**Only a colour** (Shaped Select: off by default; Brush Select: on by default) keeps only the pixels inside the shape or stroke that match a colour on the active layer, using the Tolerance, Contiguous and Edge blend settings. The colour is the one under the start of the drag, or the swatch when **Swatch colour** is chosen; **Ctrl+click** the canvas to pick the swatch colour. With Contiguous on, only matching pixels connected to the start are kept (for rectangles and ellipses, connected to the matching pixel nearest the centre). Without "Only a colour", **Transparent pixels** off still leaves the active layer's transparent pixels out.
+
+The options bar scrolls sideways when the window is too narrow for all the options.
 
 **Ctrl+A** selects the whole canvas, **Ctrl+D** deselects, **Ctrl+Shift+I** inverts (the All, Deselect and Invert buttons do the same). With **Transparent pixels** off, Invert also leaves the active layer's transparent pixels unselected. Cropping or resizing the canvas keeps the selection over the same pixels.
 

@@ -433,7 +433,7 @@ async function main() {
     await fillPage.keyboard.press("m");
     const moveSelectedByM = await fillPage.locator('#tool-bar [data-tool="move"].selected').count();
     const toolTooltips = await fillPage.$$eval("#tool-bar [data-tool]", (buttons) => buttons.map((button) => button.title));
-    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)", toolTooltips.join("|"));
+    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)", toolTooltips.join("|"));
     await fillPage.click('#tool-bar [data-tool="fill"]');
     await fillPage.fill("#fill-color", "#ff0000");
 
@@ -524,6 +524,52 @@ async function main() {
         allSelection === "16 × 12" &&
         describeDifferences(exportWithSelection.pixels, fillExpected, 16).length === 0,
       [leftSelection, bothSidesSelection, invertedSelection, afterUndoSelection, clearedSelection, allSelection].join(" | "),
+    );
+    // 6b4. Shaped Select (S): rectangle drag, polygon clicks + Enter, and "Only a colour" (contiguous
+    //      seeds at the shape's centre, which is on the right of the wall).
+    const dragFillPixels = async (fromX, fromY, toX, toY) => {
+      await fillPage.mouse.move(fillOriginX + fromX + 0.5, fillOriginY + fromY + 0.5);
+      await fillPage.mouse.down();
+      await fillPage.mouse.move(fillOriginX + toX + 0.5, fillOriginY + toY + 0.5, { steps: 8 });
+      await fillPage.mouse.up();
+    };
+    await fillPage.click('#tool-bar [data-tool="shape-select"]');
+    await dragFillPixels(2, 2, 6, 5);
+    const rectangleSelection = await readSelectionStatus();
+    await fillPage.click('[data-select-shape="polygon"]');
+    for (const [cornerX, cornerY] of [[1, 1], [9, 1], [9, 9]]) {
+      await clickFillPixel(cornerX, cornerY);
+    }
+    await fillPage.keyboard.press("Enter");
+    const polygonSelection = await readSelectionStatus();
+    await fillPage.click('[data-select-shape="rectangle"]');
+    await fillPage.check("#shape-color-limit");
+    await fillPage.fill("#select-tolerance", "0");
+    await dragFillPixels(0, 0, 15, 11);
+    const colourLimitedSelection = await readSelectionStatus();
+    const statusAfterLimit = await fillPage.textContent("#status-bar");
+    await fillPage.uncheck("#shape-color-limit");
+    check(
+      "shaped select: rectangle, polygon, and only-a-colour inside the shape",
+      rectangleSelection === "4 × 3" && polygonSelection === "9 × 9" && colourLimitedSelection === "8 × 11",
+      [rectangleSelection, polygonSelection, colourLimitedSelection, statusAfterLimit].join(" | "),
+    );
+
+    // 6b5. Brush Select (Q), size 3 across the wall: limited to the start colour it stops at the wall; unlimited it crosses.
+    await fillPage.click('#tool-bar [data-tool="brush-select"]');
+    await fillPage.fill("#brush-select-size", "3");
+    await dragFillPixels(1, 6, 12, 6);
+    const limitedBrushSelection = await readSelectionStatus();
+    await fillPage.uncheck("#brush-color-limit");
+    await dragFillPixels(1, 6, 12, 6);
+    const unlimitedBrushSelection = await readSelectionStatus();
+    await fillPage.check("#brush-color-limit");
+    await fillPage.fill("#select-tolerance", "32");
+    await fillPage.keyboard.press("Control+d");
+    check(
+      "brush select paints a selection, stopping at a colour change when limited",
+      limitedBrushSelection === "7 × 3" && unlimitedBrushSelection === "14 × 3",
+      `${limitedBrushSelection} | ${unlimitedBrushSelection}`,
     );
     await fillPage.click('#tool-bar [data-tool="fill"]');
 
