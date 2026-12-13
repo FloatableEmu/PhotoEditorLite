@@ -367,6 +367,23 @@ export function computeFillCoverage(mask: Uint8Array, imageWidth: number, region
   return { box, values };
 }
 
+/**
+ * Caps coverage by a mask, in place, so a feathered fill still never
+ * reaches past a selection (and a soft selection gives a soft fill).
+ * @param coverage - Output of computeFillCoverage (values changed in place).
+ * @param limitMask - One byte per image pixel, 0..255.
+ * @param imageWidth - Width of the image both cover.
+ */
+export function limitCoverageByMask(coverage: FillCoverage, limitMask: Uint8Array, imageWidth: number): void {
+  const { box, values } = coverage;
+  for (let rowIndex = 0; rowIndex < box.height; rowIndex += 1) {
+    const maskRowStart = (box.y + rowIndex) * imageWidth + box.x;
+    for (let columnIndex = 0; columnIndex < box.width; columnIndex += 1) {
+      values[rowIndex * box.width + columnIndex]! *= limitMask[maskRowStart + columnIndex]! / FULL_FILL_STRENGTH;
+    }
+  }
+}
+
 /** What a fill paints and what it replaces. */
 export interface FillPaint {
   /** Fill colour. */
@@ -480,8 +497,13 @@ function forEachCoveredPixel(imageWidth: number, coverage: FillCoverage, visit: 
   }
 }
 
-/** @returns The smallest rectangle holding every set mask pixel inside the region, or null. */
-function findMaskBounds(mask: Uint8Array, imageWidth: number, region: Rect): Rect | null {
+/**
+ * @param mask - One byte per image pixel.
+ * @param imageWidth - Width of the image the mask covers.
+ * @param region - Rectangle to search.
+ * @returns The smallest rectangle holding every set mask pixel inside the region, or null.
+ */
+export function findMaskBounds(mask: Uint8Array, imageWidth: number, region: Rect): Rect | null {
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxX = -1;

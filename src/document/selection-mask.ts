@@ -245,6 +245,39 @@ export function mapLayerMaskToCanvas(layer: ImageLayer, sourceMask: Uint8Array, 
  * @returns layer.sourceWidth * layer.sourceHeight bytes.
  */
 export function mapCanvasMaskToLayer(layer: ImageLayer, canvasMask: Uint8Array, canvasWidth: number, canvasHeight: number): Uint8Array {
+  return sampleCanvasIntoLayer(layer, canvasWidth, canvasHeight, (canvasX, canvasY) => canvasMask[canvasY * canvasWidth + canvasX]!);
+}
+
+/**
+ * Reads the selection into a layer's own pixels, the same way as
+ * mapCanvasMaskToLayer but without building a canvas-sized mask first.
+ * Used by every edit that must stay inside the selection (fill, clear,
+ * copy and cut).
+ * @param layer - Layer to map into.
+ * @param selection - Current selection.
+ * @param canvasWidth - Canvas width in pixels.
+ * @param canvasHeight - Canvas height in pixels.
+ * @returns layer.sourceWidth * layer.sourceHeight bytes, 0..255.
+ */
+export function mapSelectionToLayer(layer: ImageLayer, selection: SelectionMask, canvasWidth: number, canvasHeight: number): Uint8Array {
+  return sampleCanvasIntoLayer(layer, canvasWidth, canvasHeight, (canvasX, canvasY) => readSelectionValue(selection, canvasX, canvasY));
+}
+
+/**
+ * Walks every layer pixel inside the crop, maps its centre onto the canvas
+ * through the layer's quad and stores what the sampler returns there.
+ * @param layer - Layer to map into.
+ * @param canvasWidth - Canvas width in pixels.
+ * @param canvasHeight - Canvas height in pixels.
+ * @param sampleCanvas - Value (0..255) at a canvas pixel that lies on the canvas.
+ * @returns layer.sourceWidth * layer.sourceHeight bytes.
+ */
+function sampleCanvasIntoLayer(
+  layer: ImageLayer,
+  canvasWidth: number,
+  canvasHeight: number,
+  sampleCanvas: (canvasX: number, canvasY: number) => number,
+): Uint8Array {
   const sourceMask = new Uint8Array(layer.sourceWidth * layer.sourceHeight);
   const unitToCanvas = computeUnitSquareToQuadMatrix(layer.cornerQuad);
   if (!unitToCanvas) {
@@ -265,7 +298,7 @@ export function mapCanvasMaskToLayer(layer: ImageLayer, canvasMask: Uint8Array, 
       const canvasX = Math.floor(canvasPoint.x);
       const canvasY = Math.floor(canvasPoint.y);
       if (canvasX >= 0 && canvasY >= 0 && canvasX < canvasWidth && canvasY < canvasHeight) {
-        sourceMask[sourceY * layer.sourceWidth + sourceX] = canvasMask[canvasY * canvasWidth + canvasX]!;
+        sourceMask[sourceY * layer.sourceWidth + sourceX] = sampleCanvas(canvasX, canvasY);
       }
     }
   }

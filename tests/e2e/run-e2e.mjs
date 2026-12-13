@@ -581,6 +581,172 @@ async function main() {
       limitedBrushSelection === "7 × 3" && unlimitedBrushSelection === "14 × 3",
       `${limitedBrushSelection} | ${unlimitedBrushSelection}`,
     );
+    // 6b6. Own block scope: these names repeat ones used by other sections.
+    {
+      // 6b6. Tools respect the selection. The rectangle is dragged along pixel edges, so it
+      //      covers exactly columns 2..5 and rows 2..4 (4 x 3, including the 250-grey pixel at (2,2)).
+      const isInSelectedRect = (pixelX, pixelY) => pixelX >= 2 && pixelX <= 5 && pixelY >= 2 && pixelY <= 4;
+      const selectTestRectangle = async () => {
+        await fillPage.click('#tool-bar [data-tool="shape-select"]');
+        const { originX, originY } = await readFillOrigin();
+        await fillPage.mouse.move(originX + 2, originY + 2);
+        await fillPage.mouse.down();
+        await fillPage.mouse.move(originX + 6, originY + 5, { steps: 8 });
+        await fillPage.mouse.up();
+      };
+      const readPixel = (exported, pixelX, pixelY) => [...exported.pixels.subarray((pixelY * 16 + pixelX) * 4, (pixelY * 16 + pixelX) * 4 + 4)].join(",");
+      const readLayerNames = () => fillPage.$$eval(".layer-item .layer-name", (elements) => elements.map((element) => element.textContent).join(","));
+      /** Fixture with every pixel inside the test rectangle made fully transparent. */
+      const expectRectangleCleared = () => {
+        const expected = new Uint8Array(fillExpected);
+        for (let pixelIndex = 0; pixelIndex < 16 * 12; pixelIndex += 1) {
+          if (isInSelectedRect(pixelIndex % 16, Math.floor(pixelIndex / 16))) {
+            // Exports write fully transparent pixels as 0,0,0,0.
+            expected.fill(0, pixelIndex * 4, pixelIndex * 4 + 4);
+          }
+        }
+        return expected;
+      };
+      await selectTestRectangle();
+      const testRectangleSize = await readSelectionStatus();
+
+      // Paint Bucket (tolerance 0, contiguous): only inside the selection; the 250 grey does not match.
+      await fillPage.click('#tool-bar [data-tool="fill"]');
+      await clickFillPixel(4, 3);
+      const clippedFillExport = await exportAndDecode(fillPage, "fill-clipped.png");
+      const clippedFillDifferences = describeDifferences(
+        clippedFillExport.pixels,
+        expectFillWithRed((pixelX, pixelY) => isInSelectedRect(pixelX, pixelY) && !(pixelX === 2 && pixelY === 2)),
+        16,
+      );
+      await clickFillPixel(12, 8);
+      const outsideClickMessage = await fillPage.textContent("#status-bar");
+      const outsideClickExport = await exportAndDecode(fillPage, "fill-outside-selection.png");
+      await fillPage.keyboard.press("Control+z");
+      check(
+        "paint bucket fills only inside the selection; a click outside it does nothing",
+        testRectangleSize === "4 × 3" &&
+          clippedFillDifferences.length === 0 &&
+          describeDifferences(outsideClickExport.pixels, clippedFillExport.pixels, 16).length === 0 &&
+          outsideClickMessage.includes("inside the selected area"),
+        `${testRectangleSize}; ${clippedFillDifferences.slice(0, 3).join("; ")}`,
+      );
+
+      // Delete clears the selected pixels (the layer stays, so does the selection); undo restores them.
+      await fillPage.keyboard.press("Delete");
+      const clearedExport = await exportAndDecode(fillPage, "selection-cleared.png");
+      const layersAfterClear = await fillPage.locator(".layer-item").count();
+      const selectionAfterClear = await readSelectionStatus();
+      await fillPage.keyboard.press("Control+z");
+      const unclearedExport = await exportAndDecode(fillPage, "selection-uncleared.png");
+      check(
+        "Delete with a selection clears the selected pixels and keeps the layer",
+        describeDifferences(clearedExport.pixels, expectRectangleCleared(), 16).length === 0 &&
+          layersAfterClear === 1 &&
+          selectionAfterClear === "4 × 3" &&
+          describeDifferences(unclearedExport.pixels, fillExpected, 16).length === 0,
+        `${layersAfterClear} layers, selection ${selectionAfterClear}`,
+      );
+
+      // Ctrl+J copies to a new layer exactly over the original; Ctrl+Shift+J cuts.
+      await fillPage.keyboard.press("Control+j");
+      const namesAfterCopy = await readLayerNames();
+      const selectionAfterCopy = await readSelectionStatus();
+      const copiedExport = await exportAndDecode(fillPage, "layer-via-copy.png");
+      await fillPage.click(".layer-item:nth-child(2) .visibility-toggle");
+      const copyOnlyExport = await exportAndDecode(fillPage, "layer-via-copy-only.png");
+      await fillPage.click(".layer-item:nth-child(2) .visibility-toggle");
+      // Hiding and showing are undo steps too: three undos take back the copy.
+      for (let undoIndex = 0; undoIndex < 3; undoIndex += 1) {
+        await fillPage.keyboard.press("Control+z");
+      }
+      await fillPage.keyboard.press("Control+Shift+j");
+      const namesAfterCut = await readLayerNames();
+      await fillPage.click(".layer-item:first-child .visibility-toggle");
+      const cutHoleExport = await exportAndDecode(fillPage, "layer-via-cut-hole.png");
+      await fillPage.click(".layer-item:first-child .visibility-toggle");
+      for (let undoIndex = 0; undoIndex < 3; undoIndex += 1) {
+        await fillPage.keyboard.press("Control+z");
+      }
+      const afterCutUndoNames = await readLayerNames();
+      const afterCutUndoSelection = await readSelectionStatus();
+      check(
+        "Layer via Copy and Layer via Cut make a new layer over the selected pixels, in one undo step each",
+        namesAfterCopy === "fill copy,fill" &&
+          selectionAfterCopy === "none" &&
+          describeDifferences(copiedExport.pixels, fillExpected, 16).length === 0 &&
+          readPixel(copyOnlyExport, 3, 3) === "255,255,255,255" &&
+          readPixel(copyOnlyExport, 2, 2) === "250,250,250,255" &&
+          readPixel(copyOnlyExport, 1, 3).endsWith(",0") &&
+          readPixel(copyOnlyExport, 6, 3).endsWith(",0") &&
+          namesAfterCut === "fill cut,fill" &&
+          describeDifferences(cutHoleExport.pixels, expectRectangleCleared(), 16).length === 0 &&
+          afterCutUndoNames === "fill" &&
+          afterCutUndoSelection === "4 × 3",
+        [namesAfterCopy, selectionAfterCopy, namesAfterCut, afterCutUndoNames, afterCutUndoSelection, readPixel(copyOnlyExport, 2, 2)].join(" | "),
+      );
+
+      // Move with a selection: the selected pixels are cut to a layer and dragged 5 px right (over the wall).
+      await fillPage.click('#tool-bar [data-tool="move"]');
+      await dragFillPixels(4, 3, 9, 3);
+      const movedExport = await exportAndDecode(fillPage, "selection-moved.png");
+      const namesAfterMove = await readLayerNames();
+      await fillPage.keyboard.press("Control+z");
+      await fillPage.keyboard.press("Control+z");
+      const afterMoveUndoExport = await exportAndDecode(fillPage, "selection-move-undone.png");
+      check(
+        "Move with a selection lifts the selected pixels to their own layer and moves them",
+        namesAfterMove === "fill cut,fill" &&
+          readPixel(movedExport, 3, 3).endsWith(",0") &&
+          readPixel(movedExport, 7, 3) === "255,255,255,255" &&
+          readPixel(movedExport, 7, 6) === "0,0,0,255" &&
+          describeDifferences(afterMoveUndoExport.pixels, fillExpected, 16).length === 0 &&
+          (await readLayerNames()) === "fill",
+        `${namesAfterMove}; ${readPixel(movedExport, 3, 3)} | ${readPixel(movedExport, 7, 3)}`,
+      );
+
+      // Transform with a selection: choosing the tool lifts the selected pixels at once.
+      await fillPage.click('#tool-bar [data-tool="transform"]');
+      const namesAfterTransformTool = await readLayerNames();
+      const selectionAfterTransformTool = await readSelectionStatus();
+      await fillPage.keyboard.press("Control+z");
+      check(
+        "choosing Transform with a selection cuts it to its own layer",
+        namesAfterTransformTool === "fill cut,fill" && selectionAfterTransformTool === "none" && (await readLayerNames()) === "fill",
+        `${namesAfterTransformTool} | ${selectionAfterTransformTool}`,
+      );
+
+      // Crop tool: canvas to the selection's box, and layer to the selection (non-destructive).
+      await fillPage.click('#tool-bar [data-tool="crop"]');
+      await fillPage.click('[data-action="crop-canvas-to-selection"]');
+      const canvasCroppedExport = await exportAndDecode(fillPage, "crop-canvas-to-selection.png");
+      const selectionAfterCanvasCrop = await readSelectionStatus();
+      await fillPage.keyboard.press("Control+z");
+      // Cropping the canvas zooms to fit; go back to 100% so pixel clicks land where expected.
+      await fillPage.click('[data-action="zoom-actual"]');
+      await fillPage.click('[data-action="crop-layer-to-selection"]');
+      const layerCroppedExport = await exportAndDecode(fillPage, "crop-layer-to-selection.png");
+      await fillPage.keyboard.press("Control+z");
+      const afterCropUndoExport = await exportAndDecode(fillPage, "crop-to-selection-undone.png");
+      // Only the test rectangle is left visible: transparent everywhere else.
+      const expectOnlyRectangle = new Uint8Array(fillExpected);
+      for (let pixelIndex = 0; pixelIndex < 16 * 12; pixelIndex += 1) {
+        if (!isInSelectedRect(pixelIndex % 16, Math.floor(pixelIndex / 16))) {
+          expectOnlyRectangle.fill(0, pixelIndex * 4, pixelIndex * 4 + 4);
+        }
+      }
+      const layerCropDifferences = describeDifferences(layerCroppedExport.pixels, expectOnlyRectangle, 16);
+      check(
+        "crop canvas and crop layer to the selection",
+        canvasCroppedExport.width === 4 && canvasCroppedExport.height === 3 && selectionAfterCanvasCrop === "4 × 3" && layerCropDifferences.length === 0,
+        `${canvasCroppedExport.width}x${canvasCroppedExport.height} | ${selectionAfterCanvasCrop} | ${layerCropDifferences.slice(0, 3).join("; ")}`,
+      );
+      check(
+        "crop to selection undoes in one step",
+        describeDifferences(afterCropUndoExport.pixels, fillExpected, 16).length === 0,
+      );
+      await fillPage.keyboard.press("Control+d");
+    }
     await fillPage.click('#tool-bar [data-tool="fill"]');
 
     // 6c. Setting on: the fill goes on a new layer above; the original layer is untouched.

@@ -109,16 +109,24 @@ export class DocumentStore {
    * step. The document itself is unchanged (the layer keeps its pixel
    * source), so listeners are notified with the same document object.
    * Never merges with the previous step.
+   *
+   * An optional document change joins the same undo step, for edits that
+   * change pixels and the layer stack together (Layer via Cut adds a layer,
+   * clears the selected pixels and drops the selection in one step).
    * @param pixelPatches - The changed rectangles' pixels from before the edit.
+   * @param documentChange - Optional pure operation applied in the same step.
    */
-  recordPixelEdit(pixelPatches: readonly PixelPatch[]): void {
+  recordPixelEdit(pixelPatches: readonly PixelPatch[], documentChange?: (document: ImageDocument) => ImageDocument): void {
     if (pixelPatches.length === 0) {
+      if (documentChange) {
+        this.applyChange(documentChange);
+      }
       return;
     }
     this.pushUndoStep({ document: this.currentDocument, pixelPatches });
     this.redoStack = [];
     this.lastCoalesceKey = null;
-    this.replaceCurrent(this.currentDocument);
+    this.replaceCurrent(documentChange ? documentChange(this.currentDocument) : this.currentDocument);
   }
 
   /**

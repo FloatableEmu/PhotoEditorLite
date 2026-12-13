@@ -31,6 +31,8 @@
       </span>
       <span class="tool-options" id="crop-options" hidden>
         <button type="button" data-action="open-canvas-size" title="Crop the canvas to its visible content, or set an exact pixel size">Canvas Size…</button>
+        <button type="button" data-action="crop-canvas-to-selection" title="Crop the canvas to the selection's bounding box">Canvas to Selection</button>
+        <button type="button" data-action="crop-layer-to-selection" title="Crop the active layer to the part the selection covers (drag its handles back out to restore)">Layer to Selection</button>
         <span class="options-hint">Layer: drag the active layer's handles to crop it; the faded area is what gets hidden. Drag back out to restore.</span>
       </span>
       <!-- Shared by the three selection tools; parts marked data-for-tools show only for those tools. -->
@@ -70,6 +72,8 @@
         <button type="button" data-action="select-all" title="Select the whole canvas (Ctrl+A)">All</button>
         <button type="button" data-action="deselect" title="Remove the selection (Ctrl+D)">Deselect</button>
         <button type="button" data-action="invert-selection" title="Invert the selection (Ctrl+Shift+I)">Invert</button>
+        <button type="button" data-action="layer-via-copy" title="Copy the selected pixels of the active layer to a new layer (Ctrl+J)">Copy to Layer</button>
+        <button type="button" data-action="layer-via-cut" title="Move the selected pixels of the active layer to a new layer (Ctrl+Shift+J)">Cut to Layer</button>
       </span>
       <span class="tool-options" id="fill-options" hidden>
         <label title="Fill colour">Colour <input type="color" id="fill-color" value="#000000" /></label>
