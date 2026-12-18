@@ -15,7 +15,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Done (see "Using the Crop tool") |
 | Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
-| Selection: Matching Colour, Shaped Select, Brush Select, Select All, Deselect, Invert | Done (see "Selecting") |
+| Selection: Matching Colour, Shaped Select, Brush Select, Quick Select, Select All, Deselect, Invert | Done (see "Selecting") |
 | Tools respect the selection: Paint Bucket, Delete, Copy/Cut to Layer, crop to selection, Move and Transform | Done (see "Working with a selection") |
 | Paint Brush (soft edges), Draw (hard, pixel exact) and Eraser | Done (see "Painting") |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
@@ -104,7 +104,7 @@ Every colour swatch (Paint Bucket colour, a colour layer's swatch or **Change co
 
 ## Tool bar
 
-The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**), Matching Colour Selection (**W**), Shaped Select (**S**), Brush Select (**Q**). The selected tool's options appear in the bar under the top toolbar.
+The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**), Matching Colour Selection (**W**), Shaped Select (**S**), Brush Select (**Q**), Quick Select (**Shift+Q**). The selected tool's options appear in the bar under the top toolbar.
 
 **Zoom and pan:** **Ctrl+wheel** or a trackpad pinch zooms around the cursor. The plain wheel / two-finger swipe either pans (**Shift+wheel** pans sideways) or zooms: the **Wheel: Pan / Zoom** button at the right of the status bar shows which, and clicking it or pressing its hotkey (default **Z**, set in Settings) switches. Settings also has a zoom sensitivity slider for pinch and wheel zoom. The **Pan (H)** tool pans with a plain drag, and the scroll bars along the canvas edges pan too. **Ctrl+Plus** and **Ctrl+Minus** (main keys or numpad) zoom in and out around the centre of the window, **Ctrl+0** fits the document, **Ctrl+1** shows it at 100%. Hold **Space** and drag, or drag with the middle button, to pan.
 
@@ -155,6 +155,8 @@ The selection is the area the Paint Bucket, Delete, Copy/Cut to Layer, crop, Mov
 - A click without a drag deselects (in New mode).
 
 **Brush Select (Q):** paint the selection. **Size** (also **[** and **]**) and **Hardness** (100 = hard edge, lower = softer).
+
+**Quick Select (Shift+Q):** a smart selection brush. Each dab takes the colour under its centre on the active layer and grows out through connected pixels of similar colour (Tolerance, Edge blend), so dragging across shading keeps picking up the shades you pass over. **Reach** (1 to 10, default 3) limits how far one dab may grow, as a multiple of the brush radius: 1 = only under the brush. The selection grows live while you drag, and each stroke is one undo step. After the first stroke the tool keeps adding without Shift until you pick another tool; **Alt** subtracts, **Shift+Alt** intersects. Contiguous is always on for this tool. **Close gaps** also fills the thin seams between dabs, and **Feather** and **Transparent pixels** work as for the other selection tools. **Size** also changes with **[** and **]**.
 
 **Only a colour** (Shaped Select: off by default; Brush Select: on by default) keeps only the pixels inside the shape or stroke that match a colour on the active layer, using the Tolerance, Contiguous and Edge blend settings. The colour is the one under the start of the drag, or the swatch when **Swatch colour** is chosen; **Ctrl+click** the canvas to pick the swatch colour. With Contiguous on, only matching pixels connected to the start are kept (for rectangles and ellipses, connected to the matching pixel nearest the centre). Without "Only a colour", **Transparent pixels** off still leaves the active layer's transparent pixels out.
 

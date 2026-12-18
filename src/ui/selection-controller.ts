@@ -32,6 +32,7 @@ import {
   MAX_BRIDGE_GAP_PX,
   createFullCanvasSelection,
   createSelectionFromCoverage,
+  featherSelection,
   invertSelection,
   limitMaskByAlpha,
   mapCanvasMaskToLayer,
@@ -111,7 +112,7 @@ export class SelectionController {
 
   /**
    * Shows the colour-matching fields where they apply: always for Matching
-   * Colour Selection, and for Shaped Select and Brush Select only while
+   * Colour Selection and Quick Select, and for Shaped Select and Brush Select only while
    * their "Only a colour" box is ticked.
    * @param tool - The active tool.
    */
@@ -122,7 +123,7 @@ export class SelectionController {
       (tool === "shape-select" && isLimitTicked("#shape-color-limit")) || (tool === "brush-select" && isLimitTicked("#brush-color-limit"));
     const colourFields = this.optionsBar.querySelector<HTMLElement>("#select-color-fields");
     if (colourFields) {
-      colourFields.hidden = !(tool === "color-select" || usesShapeLimit);
+      colourFields.hidden = !(tool === "color-select" || tool === "quick-select" || usesShapeLimit);
     }
     const colourSourceFields = this.optionsBar.querySelector<HTMLElement>("#select-color-source-fields");
     if (colourSourceFields) {
@@ -241,9 +242,52 @@ export class SelectionController {
     }
   }
 
-  /** Stores the new selection as one undo step (no step when nothing changes). */
-  private applySelection(selection: SelectionMask | null): void {
-    this.store.applyChange((document) => (document.selection === selection ? document : { ...document, selection }));
+  /**
+   * Quick Select: shows a stroke's piece merged with the selection the stroke
+   * started from. Called on every frame of the stroke with the same
+   * coalesce key, so the whole stroke is one undo step.
+   * @param baseSelection - Selection when the stroke started.
+   * @param piece - Everything the stroke has picked so far (null = nothing).
+   * @param combineMode - Mode resolved when the stroke started.
+   * @param options - Options read when the stroke started.
+   * @param coalesceKey - Unique per stroke.
+   * @param isFinal - True on release: also fills Close gaps between the stroke and the selection it was added to
+   *   (skipped while dragging, where it would cost a full pass over the overlap every frame).
+   */
+  applyStrokePiece(
+    baseSelection: SelectionMask | null,
+    piece: SelectionMask | null,
+    combineMode: SelectionCombineMode,
+    options: SelectionOptions,
+    coalesceKey: string,
+    isFinal: boolean,
+  ): void {
+    const document = this.store.getDocument();
+    const featheredPiece = featherSelection(piece, options.featherRadius, document.widthPx, document.heightPx);
+    const combined = combineSelections(baseSelection, featheredPiece, combineMode);
+    const result =
+      isFinal && combineMode === "add"
+        ? bridgeSelectionGaps(combined, baseSelection, featheredPiece, options.closeGapsPx, document.widthPx, document.heightPx)
+        : combined;
+    this.applySelection(result, coalesceKey);
+  }
+
+  /**
+   * The active layer and its pixels, for tools that sample colour.
+   * @returns Both, or null when there is no visible image layer (reason shown).
+   */
+  readSampleSource(): { readonly layer: ImageLayer; readonly layerImage: RgbaImage } | null {
+    const layer = this.findSampleLayer(this.store.getDocument());
+    const layerImage = layer ? this.renderer.readPixelSource(layer.pixelSourceId) : null;
+    return layer && layerImage ? { layer, layerImage } : null;
+  }
+
+  /**
+   * Stores the new selection as one undo step (no step when nothing changes).
+   * @param coalesceKey - Optional: consecutive changes with the same key share one undo step.
+   */
+  private applySelection(selection: SelectionMask | null, coalesceKey?: string): void {
+    this.store.applyChange((document) => (document.selection === selection ? document : { ...document, selection }), { coalesceKey });
   }
 
   /**
@@ -368,7 +412,7 @@ export class SelectionController {
   }
 
   /** @returns The selection options currently set in the options bar. */
-  private readOptions(): SelectionOptions {
+  readOptions(): SelectionOptions {
     const contiguousInput = this.optionsBar.querySelector<HTMLInputElement>("#select-contiguous");
     const transparentInput = this.optionsBar.querySelector<HTMLInputElement>("#select-include-transparent");
     return {

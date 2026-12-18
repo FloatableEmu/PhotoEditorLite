@@ -12,6 +12,7 @@ export type ToolKind =
   | "color-select"
   | "shape-select"
   | "brush-select"
+  | "quick-select"
   | "paint-brush"
   | "draw"
   | "eraser";

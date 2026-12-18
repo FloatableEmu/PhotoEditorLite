@@ -442,7 +442,7 @@ async function main() {
     await fillPage.keyboard.press("m");
     const moveSelectedByM = await fillPage.locator('#tool-bar [data-tool="move"].selected').count();
     const toolTooltips = await fillPage.$$eval("#tool-bar [data-tool]", (buttons) => buttons.map((button) => button.title));
-    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Pan (H)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)|Paint Brush (B)|Draw (N)|Eraser (E)", toolTooltips.join("|"));
+    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Pan (H)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)|Quick Select (Shift+Q)|Paint Brush (B)|Draw (N)|Eraser (E)", toolTooltips.join("|"));
 
     // Pan tool: H selects it, a left drag moves the view (the canvas shifts on screen)
     // without touching the layer, and the cursor shows an open then closed hand.
@@ -723,6 +723,44 @@ async function main() {
       limitedBrushSelection === "7 × 3" && unlimitedBrushSelection === "14 × 3",
       `${limitedBrushSelection} | ${unlimitedBrushSelection}`,
     );
+    // 6b5b. Quick Select (Shift+Q): a click grows to the colour edge (the wall stops it); the next
+    //       stroke adds without Shift, Close gaps joins across the wall, each stroke is one undo
+    //       step, and Reach 1 keeps a dab inside the brush.
+    {
+      await fillPage.click('#tool-bar [data-tool="brush-select"]');
+      await fillPage.keyboard.press("Shift+Q");
+      const isQuickSelectActive = await fillPage.$eval('#tool-bar [data-tool="quick-select"]', (button) => button.classList.contains("selected"));
+      await fillPage.fill("#quick-select-size", "3");
+      await fillPage.fill("#quick-select-reach", "10");
+      await clickFillPixel(1, 6);
+      const quickClickSelection = await readSelectionStatus();
+      await dragFillPixels(10, 3, 14, 8);
+      const quickAddedSelection = await readSelectionStatus();
+      await fillPage.keyboard.press("Control+Shift+I");
+      const quickInvertedSelection = await readSelectionStatus();
+      await fillPage.keyboard.press("Control+z");
+      await fillPage.keyboard.press("Control+z");
+      const quickUndoneSelection = await readSelectionStatus();
+      await fillPage.keyboard.press("Control+d");
+      // Choosing another tool ends auto-add; Reach 1 = only under the 3 px brush.
+      await fillPage.click('#tool-bar [data-tool="brush-select"]');
+      await fillPage.click('#tool-bar [data-tool="quick-select"]');
+      await fillPage.fill("#quick-select-reach", "1");
+      await clickFillPixel(3, 6);
+      const quickReachSelection = await readSelectionStatus();
+      await fillPage.fill("#quick-select-reach", "3");
+      await fillPage.keyboard.press("Control+d");
+      check(
+        "quick select grows to colour edges, auto-adds, closes gaps, undoes per stroke and respects reach",
+        isQuickSelectActive &&
+          quickClickSelection === "7 × 12" &&
+          quickAddedSelection === "16 × 12" &&
+          quickInvertedSelection === "none" &&
+          quickUndoneSelection === "7 × 12" &&
+          quickReachSelection === "3 × 3",
+        [isQuickSelectActive, quickClickSelection, quickAddedSelection, quickInvertedSelection, quickUndoneSelection, quickReachSelection].join(" | "),
+      );
+    }
     // 6b6. Own block scope: these names repeat ones used by other sections.
     {
       // 6b6. Tools respect the selection. The rectangle is dragged along pixel edges, so it

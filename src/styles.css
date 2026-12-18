@@ -74,6 +74,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .overlay .selection-preview { fill: none; stroke: #000; stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #fff); }
 .overlay .brush-select-preview { fill: none; stroke: rgba(80, 150, 255, 0.35); stroke-linecap: round; stroke-linejoin: round; }
 .overlay .brush-cursor { fill: none; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #000); }
+.overlay .quick-select-reach { fill: none; stroke: #fff; stroke-opacity: 0.45; stroke-width: 1; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
 .tool-options label { display: flex; gap: 4px; align-items: center; margin-right: 8px; }
 #fill-tolerance { width: 56px; }
 #paint-options input[type="number"] { width: 48px; }

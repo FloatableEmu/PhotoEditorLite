@@ -730,7 +730,7 @@ export class ViewportController {
       return;
     }
     const activeNode = this.findActiveVisibleNode();
-    if (["crop", "fill", "color-select", "shape-select", "brush-select", "paint-brush", "draw", "eraser"].includes(this.toolState.getTool())) {
+    if (["crop", "fill", "color-select", "shape-select", "brush-select", "quick-select", "paint-brush", "draw", "eraser"].includes(this.toolState.getTool())) {
       container.style.cursor = "crosshair";
       return;
     }
