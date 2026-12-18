@@ -32,6 +32,7 @@ import {
 import type { SelectionModifiers } from "./selection-controller";
 import type { CanvasToolInteraction } from "./selection-interaction";
 import type { ToolState } from "./tool-state";
+import type { WheelMode } from "./app-settings";
 import { ASSET_DRAG_MIME_TYPE } from "./asset-panel";
 import {
   chooseCursorForTarget,
@@ -62,6 +63,14 @@ export interface ViewportElements {
   readonly canvas: HTMLCanvasElement;
   readonly overlay: SVGSVGElement;
   readonly dropHint: HTMLElement;
+}
+
+/** What wheel input does (from the settings). */
+export interface WheelBehaviour {
+  /** Plain wheel / two-finger swipe: "pan" moves the view, "zoom" zooms it. */
+  readonly mode: WheelMode;
+  /** Multiplier on zoom speed for pinch and wheel zoom. */
+  readonly zoomSensitivity: number;
 }
 
 /** In-progress pointer gesture. */
@@ -109,6 +118,7 @@ export class ViewportController {
   private renderPending = false;
   private activeGesture: PointerGesture | null = null;
   private isSpaceHeld = false;
+  private wheelBehaviour: WheelBehaviour = { mode: "pan", zoomSensitivity: 1 };
   /** Last pointer position over the viewport, so the cursor can update on key changes. */
   private lastHoverScreenPoint: Point | null = null;
   /** Increments per drag so each drag is exactly one undo step. */
@@ -356,18 +366,41 @@ export class ViewportController {
     this.elements.canvas.width = Math.max(1, Math.round(width * devicePixelRatio));
     this.elements.canvas.height = Math.max(1, Math.round(height * devicePixelRatio));
     this.requestRender();
+    // The view is unchanged, but what it shows did change (scroll bars depend on it).
+    this.notifyViewListeners();
   }
 
   /** @returns Viewport size in CSS pixels. */
-  private getViewportSize(): { width: number; height: number } {
+  getViewportSize(): { width: number; height: number } {
     const bounds = this.elements.container.getBoundingClientRect();
     return { width: bounds.width, height: bounds.height };
+  }
+
+  /**
+   * Pans to a new offset, keeping the zoom (used by the scroll bars).
+   * @param offsetX - Screen x of the document origin, in CSS pixels.
+   * @param offsetY - Screen y of the document origin, in CSS pixels.
+   */
+  setViewOffset(offsetX: number, offsetY: number): void {
+    this.setView({ ...this.view, offsetX, offsetY });
+  }
+
+  /**
+   * Sets what wheel input does; called whenever the settings change.
+   * @param behaviour - Wheel mode and zoom sensitivity.
+   */
+  setWheelBehaviour(behaviour: WheelBehaviour): void {
+    this.wheelBehaviour = behaviour;
   }
 
   /** Replaces the view, redraws and notifies listeners. */
   private setView(nextView: ViewTransform): void {
     this.view = nextView;
     this.requestRender();
+    this.notifyViewListeners();
+  }
+
+  private notifyViewListeners(): void {
     for (const listener of this.viewListeners) {
       listener();
     }
@@ -736,8 +769,9 @@ export class ViewportController {
 
   /**
    * Wheel input, shaped for trackpads as well as mice:
-   * - plain wheel / two-finger swipe pans the view (Shift+wheel pans sideways on a mouse)
-   * - Ctrl+wheel / pinch zooms around the cursor (Windows reports a pinch as Ctrl+wheel)
+   * - Ctrl+wheel / pinch always zooms around the cursor (Windows reports a pinch as Ctrl+wheel)
+   * - plain wheel / two-finger swipe pans in "pan" mode (Shift+wheel pans sideways on a mouse)
+   *   and zooms in "zoom" mode
    */
   private attachWheelHandler(): void {
     this.elements.container.addEventListener(
@@ -745,8 +779,9 @@ export class ViewportController {
       (event) => {
         event.preventDefault();
         const { deltaX, deltaY } = this.readWheelDeltaInPixels(event);
-        if (event.ctrlKey || event.metaKey) {
-          this.setView(zoomAroundPoint(this.view, computeWheelZoomFactor(deltaY), this.getScreenPoint(event)));
+        if (event.ctrlKey || event.metaKey || this.wheelBehaviour.mode === "zoom") {
+          const zoomFactor = computeWheelZoomFactor(deltaY, this.wheelBehaviour.zoomSensitivity);
+          this.setView(zoomAroundPoint(this.view, zoomFactor, this.getScreenPoint(event)));
           return;
         }
         // A mouse sends Shift+wheel as vertical delta only; treat it as sideways.
@@ -884,12 +919,13 @@ export class ViewportController {
 /**
  * Zoom change for a Ctrl+wheel or pinch event. Proportional to the delta so a
  * pinch (many small deltas) and a mouse notch (one large delta) both feel
- * right: one standard notch gives exactly WHEEL_ZOOM_STEP.
+ * right: one standard notch gives exactly WHEEL_ZOOM_STEP at sensitivity 1.
  * @param deltaYInPixels - Vertical wheel delta; negative zooms in.
+ * @param sensitivity - Speed multiplier from the settings (1 = default).
  * @returns Multiplier to apply to the zoom.
  */
-export function computeWheelZoomFactor(deltaYInPixels: number): number {
-  const zoomFactor = Math.pow(WHEEL_ZOOM_STEP, -deltaYInPixels / PIXELS_PER_WHEEL_NOTCH);
+export function computeWheelZoomFactor(deltaYInPixels: number, sensitivity = 1): number {
+  const zoomFactor = Math.pow(WHEEL_ZOOM_STEP, (-deltaYInPixels / PIXELS_PER_WHEEL_NOTCH) * sensitivity);
   return Math.min(MAX_ZOOM_FACTOR_PER_WHEEL_EVENT, Math.max(1 / MAX_ZOOM_FACTOR_PER_WHEEL_EVENT, zoomFactor));
 }
 

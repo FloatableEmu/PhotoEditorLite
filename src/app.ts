@@ -48,7 +48,9 @@ import {
   type RgbaImage,
   type RgbaColor,
 } from "./document/flood-fill";
-import { AppSettings, bindSettingsDialog } from "./ui/app-settings";
+import { AppSettings, bindSettingsDialog, describeStoredHotkey, type SettingsValues } from "./ui/app-settings";
+import { CanvasScrollBars } from "./ui/canvas-scroll-bars";
+import { matchesHotkey } from "./ui/hotkey";
 import { ColorLibrary } from "./ui/color-library";
 import { ColorPopover } from "./ui/color-popover";
 import { decodeImageBytes, getFileStem } from "./io/image-decoder";
@@ -91,6 +93,8 @@ export interface AppElements {
   readonly layerPanel: LayerPanelElements;
   readonly assetPanel: AssetPanelElements;
   readonly statusBar: HTMLElement;
+  /** Canvas scroll bars, each holding one .canvas-scroll-thumb. */
+  readonly scrollBars: { readonly horizontal: HTMLElement; readonly vertical: HTMLElement };
   readonly canvasSizeDialog: HTMLDialogElement;
   readonly settingsDialog: HTMLDialogElement;
   readonly exportDialog: HTMLDialogElement;
@@ -119,6 +123,9 @@ export class PhotoshopLiteApp {
   private readonly settings = new AppSettings();
   private readonly colorPopover: ColorPopover;
   private readonly openSettingsDialog: () => void;
+  private readonly scrollBars: CanvasScrollBars;
+  /** Global keyboard shortcuts, keyed "Ctrl+key" / "key" with the key lower-case. */
+  private readonly shortcutActions: Record<string, (event: KeyboardEvent) => void>;
   private readonly optionsBar: HTMLElement;
   private readonly selectionController: SelectionController;
   private readonly selectionCommands: SelectionCommands;
@@ -169,7 +176,15 @@ export class PhotoshopLiteApp {
     this.attachToolbarHandlers(elements.optionsBar);
     this.canvasSizeDialog = new CanvasSizeDialog(elements.canvasSizeDialog);
     this.exportDialog = new ExportDialog(elements.exportDialog);
-    this.openSettingsDialog = bindSettingsDialog(elements.settingsDialog, this.settings);
+    this.shortcutActions = this.createShortcutActions();
+    this.openSettingsDialog = bindSettingsDialog(elements.settingsDialog, this.settings, Object.keys(this.shortcutActions));
+    this.scrollBars = new CanvasScrollBars(this.viewport, elements.scrollBars, () => {
+      const document = this.store.getDocument();
+      return { width: document.widthPx, height: document.heightPx };
+    });
+    this.statusBar.onWheelModeClick(() => this.toggleWheelMode());
+    this.settings.subscribe((values) => this.applyNavigationSettings(values));
+    this.applyNavigationSettings(this.settings.get());
     this.optionsBar = elements.optionsBar;
     this.selectionController = new SelectionController(this.store, this.renderer, elements.optionsBar, (message, kind) =>
       this.statusBar.showMessage(message, kind),
@@ -213,6 +228,9 @@ export class PhotoshopLiteApp {
     this.syncHistoryButtons();
     this.layerPanel.render(document);
     this.viewport.requestRender();
+    // The scrollable range follows the document size (canvas crop, first import).
+    // Optional because the store can report a change while the constructor is still wiring things up.
+    this.scrollBars?.update();
     this.refreshStatus();
   }
 
@@ -931,50 +949,80 @@ export class PhotoshopLiteApp {
     this.colorPopover.trackInput(elements.layerPanel.colorInput);
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Plus / Ctrl+Minus (zoom in / out), Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Plus / Ctrl+Minus (zoom in / out), Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), H (pan), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. The wheel-mode hotkey from Settings is checked first. */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
         return;
       }
+      // The user's own hotkey wins over the built-in shortcuts (the Settings field refuses exact clashes).
+      if (matchesHotkey(event, this.settings.get().wheelModeToggleKey)) {
+        event.preventDefault();
+        // Holding the key must not flip the mode back and forth with auto-repeat.
+        if (event.repeat) {
+          return;
+        }
+        this.toggleWheelMode();
+        return;
+      }
       const shortcutKey = `${event.ctrlKey || event.metaKey ? "Ctrl+" : ""}${event.key.toLowerCase()}`;
-      const shortcuts: Record<string, () => void> = {
-        "Ctrl+n": () => void this.startNewDocument(),
-        "Ctrl+o": () => void this.importViaDialog(),
-        "Ctrl+e": () => void this.exportDocument(),
-        "Ctrl+0": () => this.viewport.zoomToFit(),
-        "Ctrl+1": () => this.viewport.zoomToActualSize(),
-        // "=" is the unshifted Plus key on the main row; "+" covers Shift+= and the numpad.
-        "Ctrl+=": () => this.viewport.zoomByStep("in"),
-        "Ctrl++": () => this.viewport.zoomByStep("in"),
-        // "-" covers the main row and the numpad.
-        "Ctrl+-": () => this.viewport.zoomByStep("out"),
-        "Ctrl+z": () => (event.shiftKey ? this.store.redo() : this.store.undo()),
-        "Ctrl+y": () => this.store.redo(),
-        // With a selection, Delete clears the selected pixels; without one it deletes the layer.
-        delete: () => (this.selectionCommands.hasSelection() ? this.selectionCommands.clearSelectedPixels() : this.layerPanel.deleteActiveLayer()),
-        "Ctrl+j": () => (event.shiftKey ? this.selectionCommands.cutToNewLayer() : this.selectionCommands.copyToNewLayer()),
-        "Ctrl+g": () => (event.shiftKey ? this.layerPanel.ungroupActiveLayer() : this.layerPanel.groupSelectedLayers()),
-        v: () => this.toolState.setTool("move"),
-        t: () => this.toolState.setTool("transform"),
-        c: () => this.toolState.setTool("crop"),
-        g: () => this.toolState.setTool("fill"),
-        m: () => this.toolState.setTool("move"),
-        h: () => this.toolState.setTool("pan"),
-        "Ctrl+t": () => this.toolState.setTool("transform"),
-        w: () => this.toolState.setTool("color-select"),
-        s: () => this.toolState.setTool("shape-select"),
-        q: () => this.toolState.setTool("brush-select"),
-        "Ctrl+a": () => this.selectionController.selectAll(),
-        "Ctrl+d": () => this.selectionController.deselect(),
-        "Ctrl+i": () => event.shiftKey && this.selectionController.invert(),
-      };
-      const shortcut = shortcuts[shortcutKey];
+      const shortcut = this.shortcutActions[shortcutKey];
       if (shortcut) {
         event.preventDefault();
-        shortcut();
+        shortcut(event);
       }
     });
+  }
+
+  /**
+   * Builds the global shortcut table once. Actions that care about Shift read it from the event.
+   * @returns Actions keyed "Ctrl+key" or "key", with the key lower-case.
+   */
+  private createShortcutActions(): Record<string, (event: KeyboardEvent) => void> {
+    return {
+      "Ctrl+n": () => void this.startNewDocument(),
+      "Ctrl+o": () => void this.importViaDialog(),
+      "Ctrl+e": () => void this.exportDocument(),
+      "Ctrl+0": () => this.viewport.zoomToFit(),
+      "Ctrl+1": () => this.viewport.zoomToActualSize(),
+      // "=" is the unshifted Plus key on the main row; "+" covers Shift+= and the numpad.
+      "Ctrl+=": () => this.viewport.zoomByStep("in"),
+      "Ctrl++": () => this.viewport.zoomByStep("in"),
+      // "-" covers the main row and the numpad.
+      "Ctrl+-": () => this.viewport.zoomByStep("out"),
+      "Ctrl+z": (event) => (event.shiftKey ? this.store.redo() : this.store.undo()),
+      "Ctrl+y": () => this.store.redo(),
+      // With a selection, Delete clears the selected pixels; without one it deletes the layer.
+      delete: () => (this.selectionCommands.hasSelection() ? this.selectionCommands.clearSelectedPixels() : this.layerPanel.deleteActiveLayer()),
+      "Ctrl+j": (event) => (event.shiftKey ? this.selectionCommands.cutToNewLayer() : this.selectionCommands.copyToNewLayer()),
+      "Ctrl+g": (event) => (event.shiftKey ? this.layerPanel.ungroupActiveLayer() : this.layerPanel.groupSelectedLayers()),
+      v: () => this.toolState.setTool("move"),
+      t: () => this.toolState.setTool("transform"),
+      c: () => this.toolState.setTool("crop"),
+      g: () => this.toolState.setTool("fill"),
+      m: () => this.toolState.setTool("move"),
+      h: () => this.toolState.setTool("pan"),
+      "Ctrl+t": () => this.toolState.setTool("transform"),
+      w: () => this.toolState.setTool("color-select"),
+      s: () => this.toolState.setTool("shape-select"),
+      q: () => this.toolState.setTool("brush-select"),
+      "Ctrl+a": () => this.selectionController.selectAll(),
+      "Ctrl+d": () => this.selectionController.deselect(),
+      "Ctrl+i": (event) => event.shiftKey && this.selectionController.invert(),
+    };
+  }
+
+  /** Switches what the plain wheel / two-finger swipe does (status bar click or hotkey). */
+  private toggleWheelMode(): void {
+    const nextMode = this.settings.get().wheelMode === "pan" ? "zoom" : "pan";
+    this.settings.update({ wheelMode: nextMode });
+    this.statusBar.showMessage(nextMode === "pan" ? "Mouse wheel now pans." : "Mouse wheel now zooms.");
+  }
+
+  /** Pushes the wheel and zoom settings to the viewport and the status bar indicator. */
+  private applyNavigationSettings(values: SettingsValues): void {
+    this.viewport.setWheelBehaviour({ mode: values.wheelMode, zoomSensitivity: values.zoomSensitivity });
+    this.statusBar.showWheelMode(values.wheelMode, describeStoredHotkey(values.wheelModeToggleKey));
   }
 }
 
