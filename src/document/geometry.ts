@@ -196,3 +196,26 @@ export function isPointInsideQuad(quad: Quad, documentPoint: Point): boolean {
   const unitPoint = mapDocumentPointToUnitSquare(quad, documentPoint);
   return unitPoint !== null && unitPoint.x >= 0 && unitPoint.x <= 1 && unitPoint.y >= 0 && unitPoint.y <= 1;
 }
+
+/** @returns The rectangle grown by a margin on every side. */
+export function expandRect(rect: Rect, margin: number): Rect {
+  return { x: rect.x - margin, y: rect.y - margin, width: rect.width + margin * 2, height: rect.height + margin * 2 };
+}
+
+/** @returns The smallest rectangle holding both. */
+export function unionRect(first: Rect, second: Rect): Rect {
+  const left = Math.min(first.x, second.x);
+  const top = Math.min(first.y, second.y);
+  const right = Math.max(first.x + first.width, second.x + second.width);
+  const bottom = Math.max(first.y + first.height, second.y + second.height);
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** @returns The overlap of two rectangles, or null when they do not overlap. */
+export function intersectRect(first: Rect, second: Rect): Rect | null {
+  const left = Math.max(first.x, second.x);
+  const top = Math.max(first.y, second.y);
+  const right = Math.min(first.x + first.width, second.x + second.width);
+  const bottom = Math.min(first.y + first.height, second.y + second.height);
+  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
+}

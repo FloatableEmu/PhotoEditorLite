@@ -70,6 +70,7 @@ import { WebGLRenderer } from "./render/webgl-renderer";
 import { readWholeNumberInput } from "./ui/form-inputs";
 import { SelectionController } from "./ui/selection-controller";
 import { SelectionInteraction } from "./ui/selection-interaction";
+import { QuickSelectInteraction } from "./ui/quick-select-interaction";
 import { SelectionCommands } from "./ui/selection-commands";
 import { BrushInteraction } from "./ui/brush-interaction";
 import { mapSelectionToLayer } from "./document/selection-mask";
@@ -193,6 +194,9 @@ export class PhotoshopLiteApp {
     this.viewport.setColorSelectHandler((documentPoint, modifiers) => this.selectionController.selectMatchingColourAt(documentPoint, modifiers));
     this.viewport.addToolInteraction(
       new SelectionInteraction(this.store, this.selectionController, elements.optionsBar, () => this.toolState.getTool()),
+    );
+    this.viewport.addToolInteraction(
+      new QuickSelectInteraction(this.store, this.selectionController, elements.optionsBar, () => this.toolState.getTool()),
     );
     this.selectionCommands = new SelectionCommands(this.store, this.renderer, {
       showMessage: (message, kind) => this.statusBar.showMessage(message, kind),
@@ -956,7 +960,7 @@ export class PhotoshopLiteApp {
     this.colorPopover.trackInput(elements.layerPanel.colorInput);
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Plus / Ctrl+Minus (zoom in / out), Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), H (pan), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), B (paint brush), N (draw), E (eraser), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. The wheel-mode hotkey from Settings is checked first. */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Plus / Ctrl+Minus (zoom in / out), Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), H (pan), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Shift+Q (quick select), B (paint brush), N (draw), E (eraser), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. The wheel-mode hotkey from Settings is checked first. */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -1012,7 +1016,7 @@ export class PhotoshopLiteApp {
       "Ctrl+t": () => this.toolState.setTool("transform"),
       w: () => this.toolState.setTool("color-select"),
       s: () => this.toolState.setTool("shape-select"),
-      q: () => this.toolState.setTool("brush-select"),
+      q: (event) => this.toolState.setTool(event.shiftKey ? "quick-select" : "brush-select"),
       b: () => this.toolState.setTool("paint-brush"),
       n: () => this.toolState.setTool("draw"),
       e: () => this.toolState.setTool("eraser"),

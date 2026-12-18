@@ -11,9 +11,19 @@
  *
  * Pure functions, unit tested without a GPU.
  */
-import { applyMatrixToPoint, computeUnitSquareToQuadMatrix, getQuadBounds, invertMatrix3, type Point, type Rect } from "./geometry";
+import {
+  applyMatrixToPoint,
+  computeUnitSquareToQuadMatrix,
+  expandRect,
+  getQuadBounds,
+  intersectRect,
+  invertMatrix3,
+  unionRect,
+  type Point,
+  type Rect,
+} from "./geometry";
 import type { ImageLayer } from "./document-model";
-import type { FillCoverage } from "./flood-fill";
+import { computeFillCoverage, type FillCoverage } from "./flood-fill";
 
 /** A soft selection over the canvas. */
 export interface SelectionMask {
@@ -242,11 +252,6 @@ function writeFullySelectedPixels(selection: SelectionMask, pixels: readonly Poi
   return { bounds: pixelBounds, coverage };
 }
 
-/** @returns The rectangle grown by a margin on every side. */
-function expandRect(rect: Rect, margin: number): Rect {
-  return { x: rect.x - margin, y: rect.y - margin, width: rect.width + margin * 2, height: rect.height + margin * 2 };
-}
-
 /** A rectangle that overlaps nothing. */
 const EMPTY_RECT: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
@@ -321,18 +326,37 @@ export function translateAndClipSelection(
  * @returns canvasWidth * canvasHeight bytes (0 outside the layer).
  */
 export function mapLayerMaskToCanvas(layer: ImageLayer, sourceMask: Uint8Array, canvasWidth: number, canvasHeight: number): Uint8Array {
-  const canvasMask = new Uint8Array(canvasWidth * canvasHeight);
+  const canvasWindow = { x: 0, y: 0, width: canvasWidth, height: canvasHeight };
+  return mapLayerValuesToCanvasWindow(layer, (sourceX, sourceY) => sourceMask[sourceY * layer.sourceWidth + sourceX]!, canvasWindow);
+}
+
+/**
+ * Projects layer values onto one window of the canvas, the same way as
+ * mapLayerMaskToCanvas but touching only that window, so a per-dab tool
+ * (Quick Select) stays cheap on a large canvas.
+ * @param layer - Layer the values belong to.
+ * @param readSourceValue - Value (0..255) of a layer pixel inside the layer image.
+ * @param canvasWindow - Integer rectangle in canvas pixels (already clipped to the canvas).
+ * @returns canvasWindow.width * canvasWindow.height bytes (0 outside the layer).
+ */
+export function mapLayerValuesToCanvasWindow(
+  layer: ImageLayer,
+  readSourceValue: (sourceX: number, sourceY: number) => number,
+  canvasWindow: Rect,
+): Uint8Array {
+  const windowMask = new Uint8Array(canvasWindow.width * canvasWindow.height);
   const unitToCanvas = computeUnitSquareToQuadMatrix(layer.cornerQuad);
   const canvasToUnit = unitToCanvas ? invertMatrix3(unitToCanvas) : null;
   if (!canvasToUnit) {
-    return canvasMask;
+    return windowMask;
   }
   const layerBounds = getQuadBounds(layer.cornerQuad);
   const crop = layer.sourceCrop;
-  const firstColumn = Math.max(0, Math.floor(layerBounds.x));
-  const lastColumn = Math.min(canvasWidth - 1, Math.ceil(layerBounds.x + layerBounds.width));
-  const firstRow = Math.max(0, Math.floor(layerBounds.y));
-  const lastRow = Math.min(canvasHeight - 1, Math.ceil(layerBounds.y + layerBounds.height));
+  // Only canvas pixels that are both in the window and under the layer.
+  const firstColumn = Math.max(canvasWindow.x, Math.floor(layerBounds.x));
+  const lastColumn = Math.min(canvasWindow.x + canvasWindow.width - 1, Math.ceil(layerBounds.x + layerBounds.width));
+  const firstRow = Math.max(canvasWindow.y, Math.floor(layerBounds.y));
+  const lastRow = Math.min(canvasWindow.y + canvasWindow.height - 1, Math.ceil(layerBounds.y + layerBounds.height));
   for (let pixelY = firstRow; pixelY <= lastRow; pixelY += 1) {
     for (let pixelX = firstColumn; pixelX <= lastColumn; pixelX += 1) {
       const unitPoint = applyMatrixToPoint(canvasToUnit, { x: pixelX + 0.5, y: pixelY + 0.5 });
@@ -342,11 +366,11 @@ export function mapLayerMaskToCanvas(layer: ImageLayer, sourceMask: Uint8Array, 
       const sourceX = Math.floor(crop.x + unitPoint.x * crop.width);
       const sourceY = Math.floor(crop.y + unitPoint.y * crop.height);
       if (sourceX >= 0 && sourceY >= 0 && sourceX < layer.sourceWidth && sourceY < layer.sourceHeight) {
-        canvasMask[pixelY * canvasWidth + pixelX] = sourceMask[sourceY * layer.sourceWidth + sourceX]!;
+        windowMask[(pixelY - canvasWindow.y) * canvasWindow.width + (pixelX - canvasWindow.x)] = readSourceValue(sourceX, sourceY);
       }
     }
   }
-  return canvasMask;
+  return windowMask;
 }
 
 /**
@@ -435,6 +459,50 @@ export function limitMaskByAlpha(mask: Uint8Array, rgbaPixels: Uint8Array): void
 }
 
 /**
+ * Turns the coverage of one canvas window into a selection, trimmed to its non-zero box.
+ * @param window - Integer rectangle in canvas pixels, inside the canvas.
+ * @param coverage - window.width * window.height bytes (kept when already tight).
+ * @returns The selection, or null when nothing is selected.
+ */
+export function createSelectionFromWindow(window: Rect, coverage: Uint8Array): SelectionMask | null {
+  return trimSelection(window, coverage);
+}
+
+/**
+ * Feathers a selection: blurs its edge over about the radius (the same blur
+ * the other selection tools use), letting it spread past its box but never
+ * past the canvas.
+ * @param selection - Selection to soften (null = nothing).
+ * @param featherRadius - Softness in pixels (0 = unchanged).
+ * @param canvasWidth - Canvas width in pixels.
+ * @param canvasHeight - Canvas height in pixels.
+ * @returns The feathered selection (the same object when the radius is 0).
+ */
+export function featherSelection(selection: SelectionMask | null, featherRadius: number, canvasWidth: number, canvasHeight: number): SelectionMask | null {
+  if (!selection || featherRadius <= 0) {
+    return selection;
+  }
+  // computeFillCoverage spreads at most 2 x ceil(radius / 2) pixels: leave that much room.
+  const spread = Math.ceil(featherRadius / 2) * 2;
+  const room = intersectRect(expandRect(selection.bounds, spread), { x: 0, y: 0, width: canvasWidth, height: canvasHeight });
+  if (!room) {
+    return null;
+  }
+  const roomMask = new Uint8Array(room.width * room.height);
+  for (let rowIndex = 0; rowIndex < selection.bounds.height; rowIndex += 1) {
+    const sourceStart = rowIndex * selection.bounds.width;
+    const targetStart = (selection.bounds.y - room.y + rowIndex) * room.width + (selection.bounds.x - room.x);
+    roomMask.set(selection.coverage.subarray(sourceStart, sourceStart + selection.bounds.width), targetStart);
+  }
+  const coverage = computeFillCoverage(roomMask, room.width, { x: 0, y: 0, width: room.width, height: room.height }, featherRadius);
+  if (!coverage) {
+    return null;
+  }
+  const canvasBox = { ...coverage.box, x: coverage.box.x + room.x, y: coverage.box.y + room.y };
+  return createSelectionFromCoverage({ box: canvasBox, values: coverage.values });
+}
+
+/**
  * @param selection - A selection, or null.
  * @returns Bytes of memory it holds.
  */
@@ -475,7 +543,14 @@ function trimSelection(box: Rect, coverage: Uint8Array): SelectionMask | null {
   return { bounds: trimmed, coverage: trimmedCoverage };
 }
 
-/** Builds a selection over a box from a per-pixel rule applied to two selections. */
+/**
+ * Builds a selection over a box from a per-pixel rule applied to two
+ * selections. The current selection is copied in a row at a time, and the
+ * rule runs only where the piece lies, so Quick Select can re-merge a large
+ * selection on every frame. Outside the piece the rule must keep the current
+ * value (combinePixel(value, 0) === value), which holds for add and subtract;
+ * intersect passes a box that lies inside the piece.
+ */
 function combineOverBox(
   box: Rect,
   current: SelectionMask,
@@ -484,32 +559,42 @@ function combineOverBox(
 ): SelectionMask | null {
   const coverage = new Uint8Array(box.width * box.height);
   for (let rowIndex = 0; rowIndex < box.height; rowIndex += 1) {
-    for (let columnIndex = 0; columnIndex < box.width; columnIndex += 1) {
-      const pixelX = box.x + columnIndex;
-      const pixelY = box.y + rowIndex;
-      coverage[rowIndex * box.width + columnIndex] = combinePixel(
-        readSelectionValue(current, pixelX, pixelY),
-        readSelectionValue(piece, pixelX, pixelY),
-      );
+    copySelectionRow(current, box.x, box.y + rowIndex, coverage.subarray(rowIndex * box.width, (rowIndex + 1) * box.width));
+  }
+  const pieceArea = intersectRect(box, piece.bounds);
+  if (pieceArea) {
+    for (let pixelY = pieceArea.y; pixelY < pieceArea.y + pieceArea.height; pixelY += 1) {
+      const targetStart = (pixelY - box.y) * box.width - box.x;
+      const pieceStart = (pixelY - piece.bounds.y) * piece.bounds.width - piece.bounds.x;
+      for (let pixelX = pieceArea.x; pixelX < pieceArea.x + pieceArea.width; pixelX += 1) {
+        coverage[targetStart + pixelX] = combinePixel(coverage[targetStart + pixelX]!, piece.coverage[pieceStart + pixelX]!);
+      }
     }
   }
   return trimSelection(box, coverage);
 }
 
-/** @returns The smallest rectangle holding both. */
-function unionRect(first: Rect, second: Rect): Rect {
-  const left = Math.min(first.x, second.x);
-  const top = Math.min(first.y, second.y);
-  const right = Math.max(first.x + first.width, second.x + second.width);
-  const bottom = Math.max(first.y + first.height, second.y + second.height);
-  return { x: left, y: top, width: right - left, height: bottom - top };
+/**
+ * Copies one canvas row of a selection, starting at a column, into a
+ * buffer (0 wherever the selection holds nothing).
+ * @param selection - Selection to read.
+ * @param left - Canvas column of the buffer's first value.
+ * @param pixelY - Canvas row.
+ * @param targetRow - Buffer to fill; its length is the number of columns read.
+ */
+function copySelectionRow(selection: SelectionMask, left: number, pixelY: number, targetRow: Uint8Array): void {
+  targetRow.fill(0);
+  const { bounds } = selection;
+  const localY = pixelY - bounds.y;
+  if (localY < 0 || localY >= bounds.height) {
+    return;
+  }
+  const firstColumn = Math.max(left, bounds.x);
+  const endColumn = Math.min(left + targetRow.length, bounds.x + bounds.width);
+  if (endColumn <= firstColumn) {
+    return;
+  }
+  const sourceStart = localY * bounds.width + (firstColumn - bounds.x);
+  targetRow.set(selection.coverage.subarray(sourceStart, sourceStart + (endColumn - firstColumn)), firstColumn - left);
 }
 
-/** @returns The overlap of two rectangles, or null when they do not overlap. */
-function intersectRect(first: Rect, second: Rect): Rect | null {
-  const left = Math.max(first.x, second.x);
-  const top = Math.max(first.y, second.y);
-  const right = Math.min(first.x + first.width, second.x + second.width);
-  const bottom = Math.min(first.y + first.height, second.y + second.height);
-  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
-}

@@ -36,8 +36,8 @@
         <button type="button" data-action="crop-layer-to-selection" title="Crop the active layer to the part the selection covers (drag its handles back out to restore)">Layer to Selection</button>
         <span class="options-hint">Layer: drag the active layer's handles to crop it; the faded area is what gets hidden. Drag back out to restore.</span>
       </span>
-      <!-- Shared by the three selection tools; parts marked data-for-tools show only for those tools. -->
-      <span class="tool-options" id="selection-options" data-for-tools="color-select shape-select brush-select" hidden>
+      <!-- Shared by the selection tools; parts marked data-for-tools show only for those tools. -->
+      <span class="tool-options" id="selection-options" data-for-tools="color-select shape-select brush-select quick-select" hidden>
         <span class="option-group" data-for-tools="shape-select" role="group" aria-label="Shape">
           <button type="button" class="selected" data-select-shape="rectangle" title="Rectangle: drag (Shift = square, Alt = from centre)">Rectangle</button>
           <button type="button" data-select-shape="ellipse" title="Ellipse: drag (Shift = circle, Alt = from centre)">Ellipse</button>
@@ -47,6 +47,10 @@
         <span class="option-group" data-for-tools="brush-select">
           <label title="Brush diameter in canvas pixels ([ and ] change it)">Size <input type="number" id="brush-select-size" min="1" max="500" step="1" value="30" /> px</label>
           <label title="100 = hard edge, lower = softer edge">Hardness <input type="number" id="brush-select-hardness" min="0" max="100" step="1" value="100" /> %</label>
+        </span>
+        <span class="option-group" data-for-tools="quick-select">
+          <label title="Brush diameter in canvas pixels ([ and ] change it)">Size <input type="number" id="quick-select-size" min="1" max="500" step="1" value="30" /> px</label>
+          <label title="How far each dab may grow out to similar colour, as a multiple of the brush radius (1 = only under the brush)">Reach <input type="number" id="quick-select-reach" min="1" max="10" step="1" value="3" /> ×</label>
         </span>
         <span class="option-group" role="group" aria-label="Selection mode">
           <button type="button" class="selected" data-select-mode="replace" title="New selection (replaces the current one)">New</button>
@@ -65,7 +69,7 @@
         </span>
         <span class="option-group" id="select-color-fields">
           <label title="How different a colour may be (0–255) and still be selected">Tolerance <input type="number" id="select-tolerance" min="0" max="255" step="1" value="32" /></label>
-          <label title="On: only the connected area. Off: every matching pixel."><input type="checkbox" id="select-contiguous" checked /> Contiguous</label>
+          <label data-for-tools="color-select shape-select brush-select" title="On: only the connected area. Off: every matching pixel."><input type="checkbox" id="select-contiguous" checked /> Contiguous</label>
           <label title="Colours up to this far past the tolerance (0–255) are partly selected, so anti-aliased outlines get soft edges. 0 = hard cut.">Edge blend <input type="number" id="select-edge-blend" min="0" max="255" step="1" value="0" /></label>
         </span>
         <label title="When adding (Add or Shift): fills gaps up to this many pixels wide between the selection and the added area, so they join into one (0 = off)">Close gaps <input type="number" id="select-close-gaps" min="0" max="10" step="1" value="1" /> px</label>
@@ -108,6 +112,7 @@
         <button type="button" data-tool="color-select" title="Matching Colour Selection (W)" aria-label="Matching Colour Selection (W)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l11-11"/><path d="M15 3v3M15 12v3M9 9h3M18 9h3M11 5l2 2M19 5l-2 2M19 13l-2-2"/></svg></button>
         <button type="button" data-tool="shape-select" title="Shaped Select (S)" aria-label="Shaped Select (S)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" stroke-dasharray="3 2"/></svg></button>
         <button type="button" data-tool="brush-select" title="Brush Select (Q)" aria-label="Brush Select (Q)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4l6 6-8 8H6v-6z" stroke-dasharray="3 2"/><path d="M3 21h8"/></svg></button>
+        <button type="button" data-tool="quick-select" title="Quick Select (Shift+Q)" aria-label="Quick Select (Shift+Q)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6" stroke-dasharray="3 2"/><path d="M14.5 14.5L21 21"/><path d="M10 7v6M7 10h6"/></svg></button>
         <button type="button" data-tool="paint-brush" title="Paint Brush (B)" aria-label="Paint Brush (B)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 3l-9 9"/><path d="M11 12c-3 0-5 2-5 4.5S4 21 3 21c3 0 8-1 8-5z"/></svg></button>
         <button type="button" data-tool="draw" title="Draw (N)" aria-label="Draw (N)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3l5 5L9 20H4v-5z"/><path d="M13 6l5 5"/></svg></button>
         <button type="button" data-tool="eraser" title="Eraser (E)" aria-label="Eraser (E)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20l-5-5 10-10 8 8-7 7z"/><path d="M8 10l6 6"/><path d="M8 20h13"/></svg></button>
