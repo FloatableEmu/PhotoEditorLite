@@ -145,6 +145,18 @@ export function computeVisibleLayersRegion(document: ImageDocument): Rect | null
  * @returns Quad of the full source, or null if the layer quad is degenerate.
  */
 export function computeFullSourceQuad(layer: ImageLayer): Quad | null {
+  return mapSourceRectToQuad(layer, { x: 0, y: 0, width: layer.sourceWidth, height: layer.sourceHeight });
+}
+
+/**
+ * Where a rectangle of a layer's source pixels sits on the canvas, through
+ * the layer's crop and (possibly distorted) quad. Exact for perspective too,
+ * because the corners go through the same homography the renderer uses.
+ * @param layer - Layer whose placement to use.
+ * @param sourceRect - Rectangle in the layer's source pixels.
+ * @returns Its four corners on the canvas, or null if the layer quad is degenerate.
+ */
+export function mapSourceRectToQuad(layer: ImageLayer, sourceRect: Rect): Quad | null {
   const unitToDocument = computeUnitSquareToQuadMatrix(layer.cornerQuad);
   if (!unitToDocument) {
     return null;
@@ -152,13 +164,34 @@ export function computeFullSourceQuad(layer: ImageLayer): Quad | null {
   const crop = layer.sourceCrop;
   const toDocument = (sourceX: number, sourceY: number): Point | null =>
     applyMatrixToPoint(unitToDocument, { x: (sourceX - crop.x) / crop.width, y: (sourceY - crop.y) / crop.height });
-  const corners = [
-    toDocument(0, 0),
-    toDocument(layer.sourceWidth, 0),
-    toDocument(layer.sourceWidth, layer.sourceHeight),
-    toDocument(0, layer.sourceHeight),
-  ];
+  const left = sourceRect.x;
+  const top = sourceRect.y;
+  const right = sourceRect.x + sourceRect.width;
+  const bottom = sourceRect.y + sourceRect.height;
+  const corners = [toDocument(left, top), toDocument(right, top), toDocument(right, bottom), toDocument(left, bottom)];
   return corners.some((corner) => corner === null) ? null : (corners as unknown as Quad);
+}
+
+/**
+ * Crops a layer to a rectangle of its source pixels (Crop Layer to
+ * Selection). Non-destructive like every layer crop. The rectangle is
+ * limited to the current crop, so this never uncovers hidden pixels.
+ * @param layer - Layer to crop.
+ * @param sourceRect - Rectangle in source pixels to keep.
+ * @returns New crop and quad, or null when nothing of the layer would be left.
+ */
+export function cropLayerToSourceRect(layer: ImageLayer, sourceRect: Rect): LayerCropResult | null {
+  const crop = layer.sourceCrop;
+  const left = Math.max(crop.x, sourceRect.x);
+  const top = Math.max(crop.y, sourceRect.y);
+  const right = Math.min(crop.x + crop.width, sourceRect.x + sourceRect.width);
+  const bottom = Math.min(crop.y + crop.height, sourceRect.y + sourceRect.height);
+  if (right <= left || bottom <= top) {
+    return null;
+  }
+  const newCrop = { x: left, y: top, width: right - left, height: bottom - top };
+  const cornerQuad = mapSourceRectToQuad(layer, newCrop);
+  return cornerQuad ? { sourceCrop: newCrop, cornerQuad } : null;
 }
 
 /** New crop and placement for a layer. */
@@ -204,17 +237,8 @@ export function cropLayerFromHandle(startLayer: ImageLayer, handle: TransformHan
   if (movesBottom) bottom = clamp(pointerSourceY, top + 1, startLayer.sourceHeight);
 
   const newCrop: Rect = { x: left, y: top, width: right - left, height: bottom - top };
-  // Corners of the new crop, expressed in the start layer's unit square.
-  const toUnit = (sourceX: number, sourceY: number): Point => ({
-    x: (sourceX - crop.x) / crop.width,
-    y: (sourceY - crop.y) / crop.height,
-  });
-  const unitCorners = [toUnit(left, top), toUnit(right, top), toUnit(right, bottom), toUnit(left, bottom)];
-  const documentCorners = unitCorners.map((unitCorner) => applyMatrixToPoint(unitToDocument, unitCorner));
-  if (documentCorners.some((corner) => corner === null)) {
-    return null;
-  }
-  return { sourceCrop: newCrop, cornerQuad: documentCorners as unknown as Quad };
+  const cornerQuad = mapSourceRectToQuad(startLayer, newCrop);
+  return cornerQuad ? { sourceCrop: newCrop, cornerQuad } : null;
 }
 
 /**

@@ -120,6 +120,23 @@ describe("document store pixel patches", () => {
     expect(firstCornerX(store.getDocument())).toBe(3);
   });
 
+  it("joins a document change to a pixel edit as one undo step", () => {
+    const { store, texture } = createStoreWithPixels();
+    const layerId = store.getDocument().layers[0]!.id;
+    const rect = { x: 0, y: 0, width: 1, height: 1 };
+    const patch = createPixelPatch("source-a", rect, extractPixelRect(texture, 4, rect));
+    texture.fill(77, 0, 4);
+    store.recordPixelEdit([patch], (document) => translateLayer(document, layerId, 5, 0));
+    expect(firstCornerX(store.getDocument())).toBe(5);
+    store.undo();
+    expect(texture[0]).toBe(0);
+    expect(firstCornerX(store.getDocument())).toBe(0);
+    expect(store.canUndo()).toBe(false);
+    store.redo();
+    expect(texture[0]).toBe(77);
+    expect(firstCornerX(store.getDocument())).toBe(5);
+  });
+
   it("notifies listeners for a pixel edit and never merges it into a gesture", () => {
     const { store, paintPixel } = createStoreWithPixels();
     const layerId = store.getDocument().layers[0]!.id;

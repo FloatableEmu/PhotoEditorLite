@@ -39,6 +39,7 @@ import {
   MAX_FEATHER_RADIUS_PX,
   computeFillCoverage,
   createImageFromCoverage,
+  limitCoverageByMask,
   mapDocumentPointToSourcePixel,
   paintCoverageOverImage,
   readPixelColor,
@@ -67,6 +68,8 @@ import { WebGLRenderer } from "./render/webgl-renderer";
 import { readWholeNumberInput } from "./ui/form-inputs";
 import { SelectionController } from "./ui/selection-controller";
 import { SelectionInteraction } from "./ui/selection-interaction";
+import { SelectionCommands } from "./ui/selection-commands";
+import { mapSelectionToLayer } from "./document/selection-mask";
 import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
 import { StatusBar } from "./ui/status-bar";
 import { AssetPanel, type AssetPanelElements } from "./ui/asset-panel";
@@ -118,6 +121,7 @@ export class PhotoshopLiteApp {
   private readonly openSettingsDialog: () => void;
   private readonly optionsBar: HTMLElement;
   private readonly selectionController: SelectionController;
+  private readonly selectionCommands: SelectionCommands;
   private pixelSourceSequence = 0;
   private importBatchSequence = 0;
   private readonly undoButton: HTMLButtonElement | null;
@@ -174,6 +178,15 @@ export class PhotoshopLiteApp {
     this.viewport.setToolInteraction(
       new SelectionInteraction(this.store, this.selectionController, elements.optionsBar, () => this.toolState.getTool()),
     );
+    this.selectionCommands = new SelectionCommands(this.store, this.renderer, {
+      showMessage: (message, kind) => this.statusBar.showMessage(message, kind),
+      allocatePixelSourceId: () => this.allocatePixelSourceId(),
+      commitLayerPixelEdit: (layer, originalImage, editedPixels, documentChange) =>
+        this.commitLayerPixelEdit(layer, originalImage, editedPixels, documentChange),
+    });
+    this.viewport.setSelectionLiftHandler(() => this.selectionCommands.liftSelectionForTransform());
+    // Transform with a selection acts on the selected pixels: they are cut to their own layer first.
+    this.toolState.subscribe(() => this.liftSelectionForTransformTool());
     this.attachColorPopover(elements);
     this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
     this.viewport.setBlockedActionHandler((message) => this.statusBar.showMessage(message, "warning"));
@@ -280,10 +293,20 @@ export class PhotoshopLiteApp {
       }
       const { fillColor, fillOptions, featherRadius } = this.readFillOptions();
       const fillRegion = computeFillRegion(activeLayer);
-      const fillMask = computeFillMask(layerImage, fillRegion, seedPixel, fillOptions);
+      const selectionMask = document.selection ? mapSelectionToLayer(activeLayer, document.selection, document.widthPx, document.heightPx) : null;
+      if (selectionMask && !selectionMask[seedPixel.y * layerImage.width + seedPixel.x]) {
+        this.statusBar.showMessage("Click inside the selected area to fill it, or deselect (Ctrl+D) first.", "warning");
+        return;
+      }
+      // The flood stops at the selection's edge; the soft strength is applied once, after feathering.
+      const fillConstraints = selectionMask ? { allowedMask: createHardMask(selectionMask) } : {};
+      const fillMask = computeFillMask(layerImage, fillRegion, seedPixel, fillOptions, fillConstraints);
       const fillCoverage = computeFillCoverage(fillMask, layerImage.width, fillRegion, featherRadius);
       if (!fillCoverage) {
         return;
+      }
+      if (selectionMask) {
+        limitCoverageByMask(fillCoverage, selectionMask, layerImage.width);
       }
       const fillPaint = { color: fillColor, targetColor: readPixelColor(layerImage, seedPixel), tolerance: fillOptions.tolerance };
       if (this.settings.get().fillCreatesNewLayer) {
@@ -326,6 +349,16 @@ export class PhotoshopLiteApp {
       return undefined;
     }
     return activeLayer;
+  }
+
+  /**
+   * Choosing Transform while something is selected cuts the selected pixels
+   * to their own layer, so the handles go around just those pixels.
+   */
+  private liftSelectionForTransformTool(): void {
+    if (this.toolState.getTool() === "transform" && this.selectionCommands.hasSelection()) {
+      this.selectionCommands.liftSelectionForTransform();
+    }
   }
 
   /**
@@ -480,21 +513,33 @@ export class PhotoshopLiteApp {
    * @param layer - Layer that was edited.
    * @param originalImage - The layer's pixels before the edit.
    * @param editedPixels - The layer's pixels after the edit, same size.
+   * @param documentChange - Optional document change that belongs to the same undo step.
    */
-  private commitLayerPixelEdit(layer: ImageLayer, originalImage: RgbaImage, editedPixels: Uint8Array): void {
+  private commitLayerPixelEdit(
+    layer: ImageLayer,
+    originalImage: RgbaImage,
+    editedPixels: Uint8Array,
+    documentChange?: (document: ImageDocument) => ImageDocument,
+  ): void {
     const changedRect = findChangedRect(originalImage.pixels, editedPixels, originalImage.width, originalImage.height);
     if (!changedRect) {
+      if (documentChange) {
+        this.store.applyChange(documentChange);
+      }
       return;
     }
     if (countLayersUsingPixelSource(this.store.getDocument(), layer.pixelSourceId) > 1) {
       const pixelSourceId = this.allocatePixelSourceId();
       this.renderer.uploadRgbaBytes(pixelSourceId, originalImage.width, originalImage.height, editedPixels);
-      this.store.applyChange((currentDocument) => replaceLayerPixelSource(currentDocument, layer.id, pixelSourceId));
+      this.store.applyChange((currentDocument) => {
+        const withOwnPixels = replaceLayerPixelSource(currentDocument, layer.id, pixelSourceId);
+        return documentChange ? documentChange(withOwnPixels) : withOwnPixels;
+      });
       return;
     }
     const patch = createPixelPatch(layer.pixelSourceId, changedRect, extractPixelRect(originalImage.pixels, originalImage.width, changedRect));
     this.renderer.writePixelRect(layer.pixelSourceId, changedRect, extractPixelRect(editedPixels, originalImage.width, changedRect));
-    this.store.recordPixelEdit([patch]);
+    this.store.recordPixelEdit([patch], documentChange);
   }
 
   /** Frees textures that neither the document nor any undo/redo step uses. */
@@ -836,6 +881,14 @@ export class PhotoshopLiteApp {
       "select-all": () => this.selectionController.selectAll(),
       deselect: () => this.selectionController.deselect(),
       "invert-selection": () => this.selectionController.invert(),
+      "layer-via-copy": () => this.selectionCommands.copyToNewLayer(),
+      "layer-via-cut": () => this.selectionCommands.cutToNewLayer(),
+      "crop-canvas-to-selection": () => {
+        if (this.selectionCommands.cropCanvasToSelection()) {
+          this.viewport.zoomToFit();
+        }
+      },
+      "crop-layer-to-selection": () => this.selectionCommands.cropLayerToSelection(),
     };
     toolbar.addEventListener("click", (event) => {
       const clickedElement = event.target as HTMLElement;
@@ -878,7 +931,7 @@ export class PhotoshopLiteApp {
     this.colorPopover.trackInput(elements.layerPanel.colorInput);
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert). */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -893,7 +946,9 @@ export class PhotoshopLiteApp {
         "Ctrl+1": () => this.viewport.zoomToActualSize(),
         "Ctrl+z": () => (event.shiftKey ? this.store.redo() : this.store.undo()),
         "Ctrl+y": () => this.store.redo(),
-        delete: () => this.layerPanel.deleteActiveLayer(),
+        // With a selection, Delete clears the selected pixels; without one it deletes the layer.
+        delete: () => (this.selectionCommands.hasSelection() ? this.selectionCommands.clearSelectedPixels() : this.layerPanel.deleteActiveLayer()),
+        "Ctrl+j": () => (event.shiftKey ? this.selectionCommands.cutToNewLayer() : this.selectionCommands.copyToNewLayer()),
         "Ctrl+g": () => (event.shiftKey ? this.layerPanel.ungroupActiveLayer() : this.layerPanel.groupSelectedLayers()),
         v: () => this.toolState.setTool("move"),
         t: () => this.toolState.setTool("transform"),
@@ -938,6 +993,14 @@ function intersectWithCanvas(rect: Rect, document: ImageDocument): Rect | null {
   const right = Math.min(document.widthPx, rect.x + rect.width);
   const bottom = Math.min(document.heightPx, rect.y + rect.height);
   return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
+}
+
+/**
+ * @param softMask - One byte per pixel, 0..255.
+ * @returns A mask with 255 wherever the input is above 0.
+ */
+function createHardMask(softMask: Uint8Array): Uint8Array {
+  return softMask.map((maskValue) => (maskValue > 0 ? 255 : 0));
 }
 
 /**

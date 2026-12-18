@@ -28,6 +28,8 @@ import {
 import { isLayerEffectivelyVisible } from "../document/layer-operations";
 import {
   combineSelections,
+  bridgeSelectionGaps,
+  MAX_BRIDGE_GAP_PX,
   createFullCanvasSelection,
   createSelectionFromCoverage,
   invertSelection,
@@ -46,12 +48,17 @@ import type { ToolKind } from "./tool-state";
 /** Tolerance used when the input holds no usable number. */
 const DEFAULT_SELECT_TOLERANCE = 32;
 
+/** "Close gaps" when the input holds no usable number (Andrew's choice: 1 px). */
+const DEFAULT_CLOSE_GAPS_PX = 1;
+
 /** Settings shared by the colour-based selection tools. */
 export interface SelectionOptions {
   readonly fillOptions: FillOptions;
   readonly featherRadius: number;
   readonly includeTransparentPixels: boolean;
   readonly combineMode: SelectionCombineMode;
+  /** "Close gaps": widest gap (canvas pixels) filled between the selection and an added piece; 0 = off. */
+  readonly closeGapsPx: number;
 }
 
 /** Modifier keys held during a selection gesture. */
@@ -248,7 +255,13 @@ export class SelectionController {
     const coverage = computeFillCoverage(canvasMask, document.widthPx, canvasRect, options.featherRadius);
     const piece = coverage ? createSelectionFromCoverage(coverage) : null;
     const combineMode = resolveCombineMode(options.combineMode, modifiers.isShiftHeld, modifiers.isAltHeld);
-    this.applySelection(combineSelections(document.selection, piece, combineMode));
+    const combined = combineSelections(document.selection, piece, combineMode);
+    // Adding next to the selection also fills the thin gap between them (Close gaps).
+    const result =
+      combineMode === "add"
+        ? bridgeSelectionGaps(combined, document.selection, piece, options.closeGapsPx, document.widthPx, document.heightPx)
+        : combined;
+    this.applySelection(result);
   }
 
   /**
@@ -367,6 +380,7 @@ export class SelectionController {
       featherRadius: readWholeNumberInput(this.optionsBar.querySelector("#select-feather"), 0, MAX_FEATHER_RADIUS_PX, 0),
       includeTransparentPixels: transparentInput?.checked ?? true,
       combineMode: this.readCombineMode(),
+      closeGapsPx: readWholeNumberInput(this.optionsBar.querySelector("#select-close-gaps"), 0, MAX_BRIDGE_GAP_PX, DEFAULT_CLOSE_GAPS_PX),
     };
   }
 
