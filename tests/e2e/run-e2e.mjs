@@ -505,6 +505,9 @@ async function main() {
 
     // 6b3. Matching Colour Selection (W): click, Shift+click adds, Ctrl+Shift+I inverts, undo steps back, Ctrl+D clears.
     const readSelectionStatus = async () => ((await fillPage.textContent("#status-bar")).match(/Selection (\d+ × \d+) px/) ?? [null, "none"])[1];
+    // Close gaps off here: the 1 px wall between the two areas must stay unselected.
+    await fillPage.click('#tool-bar [data-tool="color-select"]');
+    await fillPage.fill("#select-close-gaps", "0");
     await fillPage.click('#tool-bar [data-tool="color-select"]');
     await clickFillPixel(1, 1);
     const leftSelection = await readSelectionStatus();
@@ -534,6 +537,19 @@ async function main() {
         describeDifferences(exportWithSelection.pixels, fillExpected, 16).length === 0,
       [leftSelection, bothSidesSelection, invertedSelection, afterUndoSelection, clearedSelection, allSelection].join(" | "),
     );
+    // Close gaps 1 (the default): Shift+click on the other side of the 1 px wall joins the two
+    // areas, so the wall is selected too and inverting leaves nothing.
+    await fillPage.fill("#select-close-gaps", "1");
+    await fillPage.click('#tool-bar [data-tool="color-select"]');
+    await clickFillPixel(1, 1);
+    await fillPage.keyboard.down("Shift");
+    await clickFillPixel(12, 5);
+    await fillPage.keyboard.up("Shift");
+    await fillPage.keyboard.press("Control+Shift+I");
+    const invertedAfterBridge = await readSelectionStatus();
+    await fillPage.keyboard.press("Control+z");
+    await fillPage.keyboard.press("Control+d");
+    check("Close gaps joins two wand areas across a 1 px line when adding", invertedAfterBridge === "none", invertedAfterBridge);
     // 6b4. Shaped Select (S): rectangle drag, polygon clicks + Enter, and "Only a colour" (contiguous
     //      seeds at the shape's centre, which is on the right of the wall).
     const dragFillPixels = async (fromX, fromY, toX, toY) => {

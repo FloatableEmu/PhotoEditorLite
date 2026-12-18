@@ -11,7 +11,7 @@
  *
  * Pure functions, unit tested without a GPU.
  */
-import { applyMatrixToPoint, computeUnitSquareToQuadMatrix, getQuadBounds, invertMatrix3, type Rect } from "./geometry";
+import { applyMatrixToPoint, computeUnitSquareToQuadMatrix, getQuadBounds, invertMatrix3, type Point, type Rect } from "./geometry";
 import type { ImageLayer } from "./document-model";
 import type { FillCoverage } from "./flood-fill";
 
@@ -134,6 +134,121 @@ export function combineSelections(current: SelectionMask | null, piece: Selectio
   const overlap = intersectRect(current.bounds, piece.bounds);
   return overlap ? combineOverBox(overlap, current, piece, Math.min) : null;
 }
+
+/** Widest gap "Close gaps" offers, in canvas pixels. */
+export const MAX_BRIDGE_GAP_PX = 10;
+
+/** Coverage at or above which a pixel counts as inside an area when looking for gaps. */
+const BRIDGE_INSIDE_THRESHOLD = 128;
+
+/** The four lines through a pixel: horizontal, vertical and both diagonals. */
+const BRIDGE_DIRECTIONS: readonly (readonly [number, number])[] = [
+  [1, 0],
+  [0, 1],
+  [1, 1],
+  [1, -1],
+];
+
+/**
+ * "Close gaps" for Add: fully selects the pixels in a thin gap between the
+ * area that was already selected and the newly added piece, so two areas
+ * a pixel or two apart (the anti-aliased border between two wand clicks)
+ * become one. A pixel is bridged when, along one line through it
+ * (horizontal, vertical or diagonal), the old selection lies on one side
+ * and the new piece on the other, with at most maxGapPx unselected pixels
+ * between them. Gaps inside the old selection or inside the piece are left
+ * alone, and the pixel beside the end of a gap is not bridged (old and new
+ * are not on opposite sides of it), so corners stay square.
+ * @param combined - Result of combineSelections(previous, piece, "add").
+ * @param previous - Selection before the add.
+ * @param piece - What was added.
+ * @param maxGapPx - Widest gap to close, 0 = off.
+ * @param canvasWidth - Canvas width in pixels.
+ * @param canvasHeight - Canvas height in pixels.
+ * @returns The selection with the gaps filled (the same object when nothing changed).
+ */
+export function bridgeSelectionGaps(
+  combined: SelectionMask | null,
+  previous: SelectionMask | null,
+  piece: SelectionMask | null,
+  maxGapPx: number,
+  canvasWidth: number,
+  canvasHeight: number,
+): SelectionMask | null {
+  const gapLimit = Math.min(MAX_BRIDGE_GAP_PX, Math.max(0, Math.floor(maxGapPx)));
+  if (!combined || !previous || !piece || gapLimit === 0) {
+    return combined;
+  }
+  // Only pixels within the gap width of both areas can be bridged.
+  const nearPrevious = expandRect(previous.bounds, gapLimit);
+  const nearPiece = expandRect(piece.bounds, gapLimit);
+  const searchBox = intersectRect(intersectRect(nearPrevious, nearPiece) ?? EMPTY_RECT, { x: 0, y: 0, width: canvasWidth, height: canvasHeight });
+  if (!searchBox) {
+    return combined;
+  }
+  const isInside = (selection: SelectionMask, pixelX: number, pixelY: number): boolean =>
+    readSelectionValue(selection, pixelX, pixelY) >= BRIDGE_INSIDE_THRESHOLD;
+  /** Steps (1..gapLimit) to the first pixel of the area along a direction, or 0 when there is none in reach. */
+  const stepsToArea = (selection: SelectionMask, pixelX: number, pixelY: number, stepX: number, stepY: number): number => {
+    for (let stepCount = 1; stepCount <= gapLimit; stepCount += 1) {
+      if (isInside(selection, pixelX + stepX * stepCount, pixelY + stepY * stepCount)) {
+        return stepCount;
+      }
+    }
+    return 0;
+  };
+  /** True when old and new lie on opposite sides along one line, with at most gapLimit pixels between. */
+  const isInGap = (pixelX: number, pixelY: number): boolean =>
+    BRIDGE_DIRECTIONS.some(([stepX, stepY]) => {
+      for (const [first, second] of [[previous, piece], [piece, previous]] as const) {
+        const forwardSteps = stepsToArea(first, pixelX, pixelY, stepX, stepY);
+        const backwardSteps = forwardSteps ? stepsToArea(second, pixelX, pixelY, -stepX, -stepY) : 0;
+        // The pixels strictly between the two areas form the gap.
+        if (backwardSteps && forwardSteps + backwardSteps - 1 <= gapLimit) {
+          return true;
+        }
+      }
+      return false;
+    });
+  const bridgedPixels: Point[] = [];
+  for (let pixelY = searchBox.y; pixelY < searchBox.y + searchBox.height; pixelY += 1) {
+    for (let pixelX = searchBox.x; pixelX < searchBox.x + searchBox.width; pixelX += 1) {
+      if (readSelectionValue(combined, pixelX, pixelY) < FULLY_SELECTED && isInGap(pixelX, pixelY)) {
+        bridgedPixels.push({ x: pixelX, y: pixelY });
+      }
+    }
+  }
+  if (bridgedPixels.length === 0) {
+    return combined;
+  }
+  return writeFullySelectedPixels(combined, bridgedPixels);
+}
+
+/** Copies a selection, grown to hold the given pixels, with those pixels fully selected. */
+function writeFullySelectedPixels(selection: SelectionMask, pixels: readonly Point[]): SelectionMask {
+  const pixelBounds = pixels.reduce<Rect>(
+    (bounds, pixel) => unionRect(bounds, { x: pixel.x, y: pixel.y, width: 1, height: 1 }),
+    selection.bounds,
+  );
+  const coverage = new Uint8Array(pixelBounds.width * pixelBounds.height);
+  for (let rowIndex = 0; rowIndex < selection.bounds.height; rowIndex += 1) {
+    const sourceStart = rowIndex * selection.bounds.width;
+    const targetStart = (selection.bounds.y - pixelBounds.y + rowIndex) * pixelBounds.width + (selection.bounds.x - pixelBounds.x);
+    coverage.set(selection.coverage.subarray(sourceStart, sourceStart + selection.bounds.width), targetStart);
+  }
+  for (const pixel of pixels) {
+    coverage[(pixel.y - pixelBounds.y) * pixelBounds.width + (pixel.x - pixelBounds.x)] = FULLY_SELECTED;
+  }
+  return { bounds: pixelBounds, coverage };
+}
+
+/** @returns The rectangle grown by a margin on every side. */
+function expandRect(rect: Rect, margin: number): Rect {
+  return { x: rect.x - margin, y: rect.y - margin, width: rect.width + margin * 2, height: rect.height + margin * 2 };
+}
+
+/** A rectangle that overlaps nothing. */
+const EMPTY_RECT: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
 /**
  * Inverts the selection over the whole canvas. Nothing selected inverts to

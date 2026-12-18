@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { clearSelectedPixels, copySelectedPixels, findSelectedPixelsRect } from "../../src/document/selection-pixels";
-import { mapSelectionToLayer, mapCanvasMaskToLayer, type SelectionMask } from "../../src/document/selection-mask";
+import {
+  bridgeSelectionGaps,
+  combineSelections,
+  mapCanvasMaskToLayer,
+  mapSelectionToLayer,
+  readSelectionValue,
+  type SelectionMask,
+} from "../../src/document/selection-mask";
 import { cropLayerToSourceRect, mapSourceRectToQuad } from "../../src/document/crop-operations";
 import { computeFillCoverage, limitCoverageByMask, type RgbaImage } from "../../src/document/flood-fill";
 import { createImageLayer } from "../../src/document/document-model";
@@ -88,5 +95,48 @@ describe("fill coverage limited by a mask", () => {
     expect(coverage.values[0]).toBeCloseTo(1);
     expect(coverage.values[2]).toBeCloseTo(128 / 255);
     expect(coverage.values[3]).toBe(0);
+  });
+});
+
+describe("close gaps when adding", () => {
+  /** A fully selected rectangle. */
+  const rectSelection = (x: number, y: number, width: number, height: number): SelectionMask => ({
+    bounds: { x, y, width, height },
+    coverage: new Uint8Array(width * height).fill(255),
+  });
+  const valueAt = (selection: SelectionMask | null, pixelX: number, pixelY: number): number => readSelectionValue(selection, pixelX, pixelY);
+
+  it("fills a 1 px gap between the old selection and the added piece, keeping corners square", () => {
+    const previous = rectSelection(0, 0, 3, 3);
+    const piece = rectSelection(4, 0, 3, 3);
+    const combined = combineSelections(previous, piece, "add");
+    const bridged = bridgeSelectionGaps(combined, previous, piece, 1, 10, 10)!;
+    expect([0, 1, 2].map((pixelY) => valueAt(bridged, 3, pixelY))).toEqual([255, 255, 255]);
+    // Beside the ends of the gap: not bridged.
+    expect(valueAt(bridged, 3, 3)).toBe(0);
+    expect(bridged.bounds).toEqual({ x: 0, y: 0, width: 7, height: 3 });
+  });
+
+  it("leaves wider gaps alone unless the limit allows them, and 0 turns it off", () => {
+    const previous = rectSelection(0, 0, 2, 2);
+    const piece = rectSelection(4, 0, 2, 2);
+    const combined = combineSelections(previous, piece, "add");
+    expect(bridgeSelectionGaps(combined, previous, piece, 1, 10, 10)).toBe(combined);
+    expect(valueAt(bridgeSelectionGaps(combined, previous, piece, 2, 10, 10), 3, 1)).toBe(255);
+    const touchingGap = combineSelections(previous, rectSelection(3, 0, 2, 2), "add");
+    expect(bridgeSelectionGaps(touchingGap, previous, rectSelection(3, 0, 2, 2), 0, 10, 10)).toBe(touchingGap);
+  });
+
+  it("bridges a diagonal gap and never a gap inside the added piece", () => {
+    const previous = rectSelection(0, 0, 2, 2);
+    const piece = rectSelection(3, 3, 2, 2);
+    const bridged = bridgeSelectionGaps(combineSelections(previous, piece, "add"), previous, piece, 1, 10, 10)!;
+    expect(valueAt(bridged, 2, 2)).toBe(255);
+    // A piece with its own 1 px hole, far from the old selection: the hole stays.
+    const holedCoverage = new Uint8Array(9).fill(255);
+    holedCoverage[4] = 0;
+    const holedPiece: SelectionMask = { bounds: { x: 6, y: 6, width: 3, height: 3 }, coverage: holedCoverage };
+    const withHole = bridgeSelectionGaps(combineSelections(previous, holedPiece, "add"), previous, holedPiece, 1, 10, 10)!;
+    expect(valueAt(withHole, 7, 7)).toBe(0);
   });
 });

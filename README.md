@@ -142,6 +142,7 @@ The selection is the area the Paint Bucket, Delete, Copy/Cut to Layer, crop, Mov
 - **New / Add / Subtract / Intersect** choose how a click combines with the current selection. Holding **Shift** adds, **Alt** subtracts, **Shift+Alt** intersects.
 - **Tolerance**, **Contiguous**, **Edge blend** and **Feather** work like the Paint Bucket's. Feather is measured in canvas pixels.
 - **Transparent pixels** off: fully transparent pixels are never selected, and half-transparent ones are half selected.
+- **Close gaps** (default 1 px, 0 = off): when adding (Add mode or Shift), a gap up to this wide between the selection and the added area is filled, so the two become one area. This closes the thin margin of anti-aliased border pixels between two wand clicks. Gaps inside one click are never filled. All three selection tools use it.
 
 **Shaped Select (S):** pick a shape in the options bar.
 

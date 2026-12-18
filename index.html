@@ -67,6 +67,7 @@
           <label title="On: only the connected area. Off: every matching pixel."><input type="checkbox" id="select-contiguous" checked /> Contiguous</label>
           <label title="Colours up to this far past the tolerance (0–255) are partly selected, so anti-aliased outlines get soft edges. 0 = hard cut.">Edge blend <input type="number" id="select-edge-blend" min="0" max="255" step="1" value="0" /></label>
         </span>
+        <label title="When adding (Add or Shift): fills gaps up to this many pixels wide between the selection and the added area, so they join into one (0 = off)">Close gaps <input type="number" id="select-close-gaps" min="0" max="10" step="1" value="1" /> px</label>
         <label title="Softens the selection's edge over about this many pixels (0 = hard edge)">Feather <input type="number" id="select-feather" min="0" max="250" step="1" value="0" /> px</label>
         <label title="Off: fully transparent pixels are never selected and half-transparent ones are half selected. Also applies to Invert."><input type="checkbox" id="select-include-transparent" checked /> Transparent pixels</label>
         <button type="button" data-action="select-all" title="Select the whole canvas (Ctrl+A)">All</button>
