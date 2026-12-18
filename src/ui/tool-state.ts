@@ -5,6 +5,7 @@
  */
 export type ToolKind =
   | "move"
+  | "pan"
   | "transform"
   | "crop"
   | "fill"

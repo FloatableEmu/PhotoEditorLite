@@ -32,6 +32,7 @@ import {
 import type { SelectionModifiers } from "./selection-controller";
 import type { CanvasToolInteraction } from "./selection-interaction";
 import type { ToolState } from "./tool-state";
+import type { WheelMode } from "./app-settings";
 import { ASSET_DRAG_MIME_TYPE } from "./asset-panel";
 import {
   chooseCursorForTarget,
@@ -47,6 +48,12 @@ const MARCHING_ANTS_STEP_MS = 150;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 /** Zoom multiplier per standard mouse-wheel notch. */
 const WHEEL_ZOOM_STEP = 1.15;
+/** Wheel delta, in pixels, that one standard mouse notch reports (Chromium/WebView2 on Windows). */
+const PIXELS_PER_WHEEL_NOTCH = 100;
+/** Line height used to convert line-mode wheel deltas to pixels. */
+const PIXELS_PER_WHEEL_LINE = 16;
+/** Largest zoom change one wheel event may cause, so a fast flick can't jump wildly. */
+const MAX_ZOOM_FACTOR_PER_WHEEL_EVENT = 2;
 /** Half the side length of a drawn transform handle, in screen pixels. */
 const HANDLE_DRAW_HALF_SIZE_PX = 4;
 
@@ -56,6 +63,14 @@ export interface ViewportElements {
   readonly canvas: HTMLCanvasElement;
   readonly overlay: SVGSVGElement;
   readonly dropHint: HTMLElement;
+}
+
+/** What wheel input does (from the settings). */
+export interface WheelBehaviour {
+  /** Plain wheel / two-finger swipe: "pan" moves the view, "zoom" zooms it. */
+  readonly mode: WheelMode;
+  /** Multiplier on zoom speed for pinch and wheel zoom. */
+  readonly zoomSensitivity: number;
 }
 
 /** In-progress pointer gesture. */
@@ -103,6 +118,9 @@ export class ViewportController {
   private renderPending = false;
   private activeGesture: PointerGesture | null = null;
   private isSpaceHeld = false;
+  private wheelBehaviour: WheelBehaviour = { mode: "pan", zoomSensitivity: 1 };
+  /** Last pointer position over the viewport, so the cursor can update on key changes. */
+  private lastHoverScreenPoint: Point | null = null;
   /** Increments per drag so each drag is exactly one undo step. */
   private gestureSequence = 0;
   private readonly viewListeners = new Set<() => void>();
@@ -139,7 +157,10 @@ export class ViewportController {
     this.attachWheelHandler();
     this.attachKeyboardPanHandlers();
     this.attachDropHandlers();
-    toolState.subscribe(() => this.requestRender());
+    toolState.subscribe(() => {
+      this.requestRender();
+      this.refreshHoverCursor();
+    });
     this.handleResize();
   }
 
@@ -343,18 +364,41 @@ export class ViewportController {
     this.elements.canvas.width = Math.max(1, Math.round(width * devicePixelRatio));
     this.elements.canvas.height = Math.max(1, Math.round(height * devicePixelRatio));
     this.requestRender();
+    // The view is unchanged, but what it shows did change (scroll bars depend on it).
+    this.notifyViewListeners();
   }
 
   /** @returns Viewport size in CSS pixels. */
-  private getViewportSize(): { width: number; height: number } {
+  getViewportSize(): { width: number; height: number } {
     const bounds = this.elements.container.getBoundingClientRect();
     return { width: bounds.width, height: bounds.height };
+  }
+
+  /**
+   * Pans to a new offset, keeping the zoom (used by the scroll bars).
+   * @param offsetX - Screen x of the document origin, in CSS pixels.
+   * @param offsetY - Screen y of the document origin, in CSS pixels.
+   */
+  setViewOffset(offsetX: number, offsetY: number): void {
+    this.setView({ ...this.view, offsetX, offsetY });
+  }
+
+  /**
+   * Sets what wheel input does; called whenever the settings change.
+   * @param behaviour - Wheel mode and zoom sensitivity.
+   */
+  setWheelBehaviour(behaviour: WheelBehaviour): void {
+    this.wheelBehaviour = behaviour;
   }
 
   /** Replaces the view, redraws and notifies listeners. */
   private setView(nextView: ViewTransform): void {
     this.view = nextView;
     this.requestRender();
+    this.notifyViewListeners();
+  }
+
+  private notifyViewListeners(): void {
     for (const listener of this.viewListeners) {
       listener();
     }
@@ -367,8 +411,9 @@ export class ViewportController {
   }
 
   /**
-   * Pointer handling: middle button or Space+left pans; left button selects
-   * the topmost layer under the cursor and drags it.
+   * Pointer handling: middle button, Space+left, or left with the Pan tool
+   * pans; otherwise the left button selects the topmost layer under the
+   * cursor and drags it.
    */
   private attachPointerHandlers(): void {
     const container = this.elements.container;
@@ -382,10 +427,27 @@ export class ViewportController {
         if (finishedGesture.kind === "tool-interaction") {
           this.finishToolInteraction(finishedGesture.interaction, event);
         }
+        if (finishedGesture.kind === "pan") {
+          // Drop the "grabbing" hand back to whatever the tool shows on hover.
+          this.updateHoverCursor(this.getScreenPoint(event));
+        }
       }
     };
     container.addEventListener("pointerup", finishGesture);
     container.addEventListener("pointercancel", finishGesture);
+  }
+
+  /**
+   * A press pans the view instead of reaching the active tool when it is the
+   * middle button, or the left button with Space held or the Pan tool active.
+   * @param event - The pointerdown event.
+   * @returns True when the press should start a pan.
+   */
+  private isPanPress(event: PointerEvent): boolean {
+    if (event.button === 1) {
+      return true;
+    }
+    return event.button === 0 && (this.isSpaceHeld || this.toolState.getTool() === "pan");
   }
 
   /** Starts a pan, a transform, or a layer move, depending on the tool and target. */
@@ -394,11 +456,11 @@ export class ViewportController {
       return;
     }
     const screenPoint = this.getScreenPoint(event);
-    const wantsPan = event.button === 1 || (event.button === 0 && this.isSpaceHeld);
-    if (wantsPan) {
+    if (this.isPanPress(event)) {
       event.preventDefault();
       this.activeGesture = { kind: "pan", pointerId: event.pointerId, startScreen: screenPoint, startView: this.view };
       this.elements.container.setPointerCapture(event.pointerId);
+      this.elements.container.style.cursor = "grabbing";
       return;
     }
     if (event.button !== 0) {
@@ -594,6 +656,7 @@ export class ViewportController {
     const gesture = this.activeGesture;
     const screenPoint = this.getScreenPoint(event);
     if (!gesture) {
+      this.lastHoverScreenPoint = screenPoint;
       this.updateHoverCursor(screenPoint);
       const hoverInteraction = this.findToolInteraction();
       if (hoverInteraction) {
@@ -658,6 +721,14 @@ export class ViewportController {
   private updateHoverCursor(screenPoint: Point): void {
     const container = this.elements.container;
     const document = this.store.getDocument();
+    if (this.activeGesture?.kind === "pan") {
+      container.style.cursor = "grabbing";
+      return;
+    }
+    if (this.isSpaceHeld || this.toolState.getTool() === "pan") {
+      container.style.cursor = "grab";
+      return;
+    }
     const activeNode = this.findActiveVisibleNode();
     if (["crop", "fill", "color-select", "shape-select", "brush-select", "paint-brush", "draw", "eraser"].includes(this.toolState.getTool())) {
       container.style.cursor = "crosshair";
@@ -679,14 +750,48 @@ export class ViewportController {
     container.style.cursor = chooseCursorForTarget(target);
   }
 
-  /** Mouse wheel zooms around the cursor. */
+  /**
+   * Converts a wheel event's deltas to CSS pixels whatever its deltaMode.
+   * @param event - The wheel event.
+   * @returns Horizontal and vertical scroll distance in pixels.
+   */
+  private readWheelDeltaInPixels(event: WheelEvent): { deltaX: number; deltaY: number } {
+    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
+      return { deltaX: event.deltaX * PIXELS_PER_WHEEL_LINE, deltaY: event.deltaY * PIXELS_PER_WHEEL_LINE };
+    }
+    if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+      const { width, height } = this.getViewportSize();
+      return { deltaX: event.deltaX * width, deltaY: event.deltaY * height };
+    }
+    return { deltaX: event.deltaX, deltaY: event.deltaY };
+  }
+
+  /**
+   * Wheel input, shaped for trackpads as well as mice:
+   * - Ctrl+wheel / pinch always zooms around the cursor (Windows reports a pinch as Ctrl+wheel)
+   * - plain wheel / two-finger swipe pans in "pan" mode, both axes (Shift+wheel pans sideways on a mouse)
+   * - in "zoom" mode a vertical or sideways swipe zooms
+   */
   private attachWheelHandler(): void {
     this.elements.container.addEventListener(
       "wheel",
       (event) => {
         event.preventDefault();
-        const zoomFactor = event.deltaY < 0 ? WHEEL_ZOOM_STEP : 1 / WHEEL_ZOOM_STEP;
-        this.setView(zoomAroundPoint(this.view, zoomFactor, this.getScreenPoint(event)));
+        const { deltaX, deltaY } = this.readWheelDeltaInPixels(event);
+        if (event.ctrlKey || event.metaKey || this.wheelBehaviour.mode === "zoom") {
+          // A pinch or Ctrl+wheel zooms on the vertical delta. In Zoom mode a sideways two-finger
+          // swipe zooms too (fingers right = in, left = out), whichever axis moved more.
+          const isModifierZoom = event.ctrlKey || event.metaKey;
+          const zoomDelta = isModifierZoom ? deltaY : pickDominantDelta(deltaX, deltaY);
+          const zoomFactor = computeWheelZoomFactor(zoomDelta, this.wheelBehaviour.zoomSensitivity);
+          this.setView(zoomAroundPoint(this.view, zoomFactor, this.getScreenPoint(event)));
+          return;
+        }
+        // A mouse sends Shift+wheel as vertical delta only; treat it as sideways.
+        const isShiftedMouseWheel = event.shiftKey && deltaX === 0;
+        const panX = isShiftedMouseWheel ? deltaY : deltaX;
+        const panY = isShiftedMouseWheel ? 0 : deltaY;
+        this.setView({ ...this.view, offsetX: this.view.offsetX - panX, offsetY: this.view.offsetY - panY });
       },
       { passive: false },
     );
@@ -696,7 +801,10 @@ export class ViewportController {
   private attachKeyboardPanHandlers(): void {
     window.addEventListener("keydown", (event) => {
       if (event.code === "Space" && !isKeyboardOwnedByControl(event.target)) {
-        this.isSpaceHeld = true;
+        if (!this.isSpaceHeld) {
+          this.isSpaceHeld = true;
+          this.refreshHoverCursor();
+        }
         event.preventDefault();
       }
       const interaction = this.findToolInteraction();
@@ -708,11 +816,20 @@ export class ViewportController {
     window.addEventListener("keyup", (event) => {
       if (event.code === "Space") {
         this.isSpaceHeld = false;
+        this.refreshHoverCursor();
       }
     });
     window.addEventListener("blur", () => {
       this.isSpaceHeld = false;
+      this.refreshHoverCursor();
     });
+  }
+
+  /** Re-applies the hover cursor at the last known pointer position (after Space or a tool change). */
+  private refreshHoverCursor(): void {
+    if (this.lastHoverScreenPoint) {
+      this.updateHoverCursor(this.lastHoverScreenPoint);
+    }
   }
 
   /**
@@ -807,6 +924,28 @@ export class ViewportController {
       }
     });
   }
+}
+
+/**
+ * @param deltaX - Horizontal wheel delta in pixels.
+ * @param deltaY - Vertical wheel delta in pixels.
+ * @returns The delta of whichever axis moved more (vertical on a tie).
+ */
+export function pickDominantDelta(deltaX: number, deltaY: number): number {
+  return Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
+}
+
+/**
+ * Zoom change for a Ctrl+wheel or pinch event. Proportional to the delta so a
+ * pinch (many small deltas) and a mouse notch (one large delta) both feel
+ * right: one standard notch gives exactly WHEEL_ZOOM_STEP at sensitivity 1.
+ * @param deltaYInPixels - Vertical wheel delta; negative zooms in.
+ * @param sensitivity - Speed multiplier from the settings (1 = default).
+ * @returns Multiplier to apply to the zoom.
+ */
+export function computeWheelZoomFactor(deltaYInPixels: number, sensitivity = 1): number {
+  const zoomFactor = Math.pow(WHEEL_ZOOM_STEP, (-deltaYInPixels / PIXELS_PER_WHEEL_NOTCH) * sensitivity);
+  return Math.min(MAX_ZOOM_FACTOR_PER_WHEEL_EVENT, Math.max(1 / MAX_ZOOM_FACTOR_PER_WHEEL_EVENT, zoomFactor));
 }
 
 /**

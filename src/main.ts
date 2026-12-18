@@ -57,6 +57,10 @@ function startApp(): void {
         vectorSizeInput: requireElement<HTMLInputElement>("asset-vector-size"),
       },
       statusBar: requireElement<HTMLElement>("status-bar"),
+      scrollBars: {
+        horizontal: requireElement<HTMLElement>("scroll-bar-horizontal"),
+        vertical: requireElement<HTMLElement>("scroll-bar-vertical"),
+      },
       canvasSizeDialog: requireElement<HTMLDialogElement>("canvas-size-dialog"),
       settingsDialog: requireElement<HTMLDialogElement>("settings-dialog"),
       exportDialog: requireElement<HTMLDialogElement>("export-dialog"),

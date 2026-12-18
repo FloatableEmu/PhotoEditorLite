@@ -442,7 +442,133 @@ async function main() {
     await fillPage.keyboard.press("m");
     const moveSelectedByM = await fillPage.locator('#tool-bar [data-tool="move"].selected').count();
     const toolTooltips = await fillPage.$$eval("#tool-bar [data-tool]", (buttons) => buttons.map((button) => button.title));
-    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)|Paint Brush (B)|Draw (N)|Eraser (E)", toolTooltips.join("|"));
+    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Pan (H)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)|Paint Brush (B)|Draw (N)|Eraser (E)", toolTooltips.join("|"));
+
+    // Pan tool: H selects it, a left drag moves the view (the canvas shifts on screen)
+    // without touching the layer, and the cursor shows an open then closed hand.
+    await fillPage.keyboard.press("h");
+    const panSelectedByH = await fillPage.locator('#tool-bar [data-tool="pan"].selected').count();
+    const panStart = await readFillOrigin();
+    const panClip = { x: panStart.originX - 20, y: panStart.originY - 20, width: 56, height: 52 };
+    const beforePanShot = await fillPage.screenshot({ clip: panClip });
+    await fillPage.mouse.move(panStart.originX + 4, panStart.originY + 4);
+    const panHoverCursor = await fillPage.$eval("#viewport", (element) => element.style.cursor);
+    await fillPage.mouse.down();
+    await fillPage.mouse.move(panStart.originX + 34, panStart.originY + 24, { steps: 4 });
+    const panDragCursor = await fillPage.$eval("#viewport", (element) => element.style.cursor);
+    await fillPage.mouse.up();
+    const afterPanShot = await fillPage.screenshot({ clip: panClip });
+    const pannedExport = await exportAndDecode(fillPage, "after-pan.png");
+    check(
+      "H selects Pan; dragging pans the view without moving the layer",
+      panSelectedByH === 1 && !beforePanShot.equals(afterPanShot) && describeDifferences(pannedExport.pixels, fillExpected, 64).length === 0 && panHoverCursor === "grab" && panDragCursor === "grabbing",
+      `${panSelectedByH} ${panHoverCursor} ${panDragCursor}`,
+    );
+
+    // Wheel / two-finger swipe pans (zoom stays 100%); Ctrl+wheel / pinch zooms.
+    const wheelStart = await readFillOrigin();
+    const beforeWheelShot = await fillPage.screenshot({ clip: panClip });
+    await fillPage.mouse.move(wheelStart.originX + 4, wheelStart.originY + 4);
+    await fillPage.mouse.wheel(30, 20);
+    await fillPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const afterWheelShot = await fillPage.screenshot({ clip: panClip });
+    const wheelPanStatus = await fillPage.textContent("#status-bar");
+    await fillPage.keyboard.down("Control");
+    await fillPage.mouse.wheel(0, -100);
+    await fillPage.keyboard.up("Control");
+    const ctrlWheelStatus = await fillPage.textContent("#status-bar");
+    check(
+      "wheel pans without zooming; Ctrl+wheel zooms one step",
+      !beforeWheelShot.equals(afterWheelShot) && wheelPanStatus.includes("· 100% ·") && ctrlWheelStatus.includes("· 115% ·"),
+      `${wheelPanStatus} | ${ctrlWheelStatus}`,
+    );
+
+    // Wheel mode: the status bar shows it, the Z hotkey and a click switch it, and in Zoom mode
+    // the plain wheel zooms. Then the Settings hotkey field refuses a used key and takes a free one.
+    await fillPage.click('[data-action="zoom-actual"]');
+    const readWheelIndicator = () => fillPage.textContent(".status-bar .wheel-mode-indicator");
+    const indicatorAtStart = await readWheelIndicator();
+    await fillPage.keyboard.press("z");
+    const indicatorAfterHotkey = await readWheelIndicator();
+    const zoomModeStart = await readFillOrigin();
+    await fillPage.mouse.move(zoomModeStart.originX + 4, zoomModeStart.originY + 4);
+    await fillPage.mouse.wheel(0, -100);
+    const zoomModeStatus = await fillPage.textContent("#status-bar");
+    // A sideways swipe zooms in Zoom mode (deltaX -100 = fingers right = one step in).
+    await fillPage.mouse.wheel(-100, 0);
+    const sidewaysZoomStatus = await fillPage.textContent("#status-bar");
+    await fillPage.click(".status-bar .wheel-mode-indicator");
+    const indicatorAfterClick = await readWheelIndicator();
+    check(
+      "wheel mode shows in the status bar; Z and a click switch it; Zoom mode wheel zooms",
+      indicatorAtStart === "Wheel: Pan" && indicatorAfterHotkey === "Wheel: Zoom" && zoomModeStatus.includes("· 115% ·") && sidewaysZoomStatus.includes("· 132.") && indicatorAfterClick === "Wheel: Pan",
+      `${indicatorAtStart} -> ${indicatorAfterHotkey} -> ${indicatorAfterClick}; ${zoomModeStatus}`,
+    );
+    await fillPage.click('[data-action="open-settings"]');
+    const hotkeyField = fillPage.locator('[data-setting="wheelModeToggleKey"]');
+    await hotkeyField.click();
+    await fillPage.keyboard.press("h");
+    const refusedMessage = await fillPage.textContent('[data-setting="wheelModeToggleKeyMessage"]');
+    await fillPage.keyboard.press("Alt+KeyK");
+    const acceptedHotkey = await hotkeyField.textContent();
+    const settingsStillOpen = await fillPage.$eval("#settings-dialog", (dialog) => dialog.open);
+    await fillPage.locator('[data-setting="zoomSensitivity"]').fill("2");
+    await fillPage.click('#settings-dialog button[type="submit"]');
+    await fillPage.keyboard.press("z");
+    const indicatorAfterOldKey = await readWheelIndicator();
+    await fillPage.keyboard.press("Alt+KeyK");
+    const indicatorAfterNewKey = await readWheelIndicator();
+    await fillPage.keyboard.press("Alt+KeyK");
+    await fillPage.click('[data-action="zoom-actual"]');
+    const sensitivityStart = await readFillOrigin();
+    await fillPage.mouse.move(sensitivityStart.originX + 4, sensitivityStart.originY + 4);
+    await fillPage.keyboard.down("Control");
+    await fillPage.mouse.wheel(0, -100);
+    await fillPage.keyboard.up("Control");
+    const sensitiveZoomStatus = await fillPage.textContent("#status-bar");
+    check(
+      "hotkey field refuses a used key, accepts Alt+K; sensitivity 2 doubles the zoom step",
+      refusedMessage.includes("already") && acceptedHotkey === "Alt+K" && settingsStillOpen && indicatorAfterOldKey === "Wheel: Pan" && indicatorAfterNewKey === "Wheel: Zoom" && sensitiveZoomStatus.includes("· 132."),
+      `${refusedMessage} | ${acceptedHotkey} | ${indicatorAfterOldKey} ${indicatorAfterNewKey} | ${sensitiveZoomStatus}`,
+    );
+
+    // Scroll bars: dragging the horizontal thumb pans sideways only; a track press pages.
+    // Zoomed in (~33x) so the tiny fixture gives the thumb room to travel.
+    await fillPage.click('[data-action="zoom-actual"]');
+    for (let zoomStep = 0; zoomStep < 25; zoomStep += 1) {
+      await fillPage.keyboard.press("Control+Equal");
+    }
+    const horizontalThumb = fillPage.locator("#scroll-bar-horizontal .canvas-scroll-thumb");
+    const thumbBox = await horizontalThumb.boundingBox();
+    const originBeforeThumbDrag = await readFillOrigin();
+    const beforeThumbShot = await fillPage.screenshot({ clip: panClip });
+    await fillPage.mouse.move(thumbBox.x + thumbBox.width / 2, thumbBox.y + thumbBox.height / 2);
+    await fillPage.mouse.down();
+    await fillPage.mouse.move(thumbBox.x + thumbBox.width / 2 + 40, thumbBox.y + thumbBox.height / 2, { steps: 4 });
+    await fillPage.mouse.up();
+    const thumbBoxAfter = await horizontalThumb.boundingBox();
+    const afterThumbShot = await fillPage.screenshot({ clip: panClip });
+    const exportAfterScroll = await exportAndDecode(fillPage, "after-scroll-bar.png");
+    const verticalThumb = fillPage.locator("#scroll-bar-vertical .canvas-scroll-thumb");
+    const verticalBefore = await verticalThumb.boundingBox();
+    const verticalTrack = await fillPage.locator("#scroll-bar-vertical").boundingBox();
+    await fillPage.mouse.click(verticalTrack.x + verticalTrack.width / 2, verticalTrack.y + verticalTrack.height - 4);
+    const verticalAfter = await verticalThumb.boundingBox();
+    // Pan mode: a sideways two-finger swipe moves the horizontal thumb only.
+    const horizontalBeforeSwipe = await horizontalThumb.boundingBox();
+    await fillPage.mouse.move(thumbBox.x + thumbBox.width / 2, thumbBox.y - 100);
+    await fillPage.mouse.wheel(60, 0);
+    const horizontalAfterSwipe = await horizontalThumb.boundingBox();
+    const verticalAfterSwipe = await verticalThumb.boundingBox();
+    check(
+      "scroll bar thumb drag pans without editing; track press pages; sideways swipe moves the horizontal bar",
+      Math.abs(thumbBoxAfter.x - thumbBox.x - 40) <= 1 && !beforeThumbShot.equals(afterThumbShot) && describeDifferences(exportAfterScroll.pixels, fillExpected, 64).length === 0 && verticalAfter.y > verticalBefore.y && horizontalAfterSwipe.x > horizontalBeforeSwipe.x && verticalAfterSwipe.y === verticalAfter.y,
+      `swipe ${horizontalBeforeSwipe.x} -> ${horizontalAfterSwipe.x}; thumb ${thumbBox.x} -> ${thumbBoxAfter.x}; vertical ${verticalBefore.y} -> ${verticalAfter.y}; origin ${originBeforeThumbDrag.originX}`,
+    );
+    await fillPage.evaluate(() => window.localStorage.removeItem("photoeditorlite.settings"));
+    await fillPage.click('[data-action="zoom-actual"]');
+    await fillPage.click('[data-action="zoom-actual"]');
+    await fillPage.keyboard.press("m");
     await fillPage.click('#tool-bar [data-tool="fill"]');
     await fillPage.fill("#fill-color", "#ff0000");
 

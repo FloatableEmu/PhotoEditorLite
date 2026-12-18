@@ -125,3 +125,17 @@ button:disabled { opacity: 0.4; cursor: default; }
 .color-swatch-button:hover, .color-swatch-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .color-swatch-add { background: none; line-height: 16px; }
 .color-popover-menu { z-index: 31; }
+.dialog-section-title { font-size: 13px; margin: 14px 0 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0; font-size: 12px; }
+.settings-hotkey { display: inline-flex; align-items: center; gap: 6px; }
+.hotkey-field { min-width: 90px; font-family: monospace; }
+.hotkey-field.capturing { border-color: var(--accent); color: var(--accent); }
+.status-bar .wheel-mode-indicator { margin-left: auto; padding: 0 8px; font-size: 12px; line-height: 16px; }
+/* Overlay scroll bars: drawn over the canvas edges so the view size never changes. */
+.canvas-scroll-bar { position: absolute; background: rgba(0, 0, 0, 0.25); cursor: default; z-index: 2; }
+.canvas-scroll-bar.horizontal { left: 0; right: 12px; bottom: 0; height: 12px; }
+.canvas-scroll-bar.vertical { top: 0; bottom: 12px; right: 0; width: 12px; }
+.canvas-scroll-thumb { position: absolute; background: rgba(200, 200, 200, 0.45); border-radius: 5px; }
+.canvas-scroll-thumb:hover, .canvas-scroll-bar.dragging .canvas-scroll-thumb { background: rgba(230, 230, 230, 0.7); }
+.canvas-scroll-bar.horizontal .canvas-scroll-thumb { top: 2px; bottom: 2px; }
+.canvas-scroll-bar.vertical .canvas-scroll-thumb { left: 2px; right: 2px; }
