@@ -47,6 +47,12 @@ const MARCHING_ANTS_STEP_MS = 150;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 /** Zoom multiplier per standard mouse-wheel notch. */
 const WHEEL_ZOOM_STEP = 1.15;
+/** Wheel delta, in pixels, that one standard mouse notch reports (Chromium/WebView2 on Windows). */
+const PIXELS_PER_WHEEL_NOTCH = 100;
+/** Line height used to convert line-mode wheel deltas to pixels. */
+const PIXELS_PER_WHEEL_LINE = 16;
+/** Largest zoom change one wheel event may cause, so a fast flick can't jump wildly. */
+const MAX_ZOOM_FACTOR_PER_WHEEL_EVENT = 2;
 /** Half the side length of a drawn transform handle, in screen pixels. */
 const HANDLE_DRAW_HALF_SIZE_PX = 4;
 
@@ -712,14 +718,42 @@ export class ViewportController {
     container.style.cursor = chooseCursorForTarget(target);
   }
 
-  /** Mouse wheel zooms around the cursor. */
+  /**
+   * Converts a wheel event's deltas to CSS pixels whatever its deltaMode.
+   * @param event - The wheel event.
+   * @returns Horizontal and vertical scroll distance in pixels.
+   */
+  private readWheelDeltaInPixels(event: WheelEvent): { deltaX: number; deltaY: number } {
+    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
+      return { deltaX: event.deltaX * PIXELS_PER_WHEEL_LINE, deltaY: event.deltaY * PIXELS_PER_WHEEL_LINE };
+    }
+    if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+      const { width, height } = this.getViewportSize();
+      return { deltaX: event.deltaX * width, deltaY: event.deltaY * height };
+    }
+    return { deltaX: event.deltaX, deltaY: event.deltaY };
+  }
+
+  /**
+   * Wheel input, shaped for trackpads as well as mice:
+   * - plain wheel / two-finger swipe pans the view (Shift+wheel pans sideways on a mouse)
+   * - Ctrl+wheel / pinch zooms around the cursor (Windows reports a pinch as Ctrl+wheel)
+   */
   private attachWheelHandler(): void {
     this.elements.container.addEventListener(
       "wheel",
       (event) => {
         event.preventDefault();
-        const zoomFactor = event.deltaY < 0 ? WHEEL_ZOOM_STEP : 1 / WHEEL_ZOOM_STEP;
-        this.setView(zoomAroundPoint(this.view, zoomFactor, this.getScreenPoint(event)));
+        const { deltaX, deltaY } = this.readWheelDeltaInPixels(event);
+        if (event.ctrlKey || event.metaKey) {
+          this.setView(zoomAroundPoint(this.view, computeWheelZoomFactor(deltaY), this.getScreenPoint(event)));
+          return;
+        }
+        // A mouse sends Shift+wheel as vertical delta only; treat it as sideways.
+        const isShiftedMouseWheel = event.shiftKey && deltaX === 0;
+        const panX = isShiftedMouseWheel ? deltaY : deltaX;
+        const panY = isShiftedMouseWheel ? 0 : deltaY;
+        this.setView({ ...this.view, offsetX: this.view.offsetX - panX, offsetY: this.view.offsetY - panY });
       },
       { passive: false },
     );
@@ -845,6 +879,18 @@ export class ViewportController {
       }
     });
   }
+}
+
+/**
+ * Zoom change for a Ctrl+wheel or pinch event. Proportional to the delta so a
+ * pinch (many small deltas) and a mouse notch (one large delta) both feel
+ * right: one standard notch gives exactly WHEEL_ZOOM_STEP.
+ * @param deltaYInPixels - Vertical wheel delta; negative zooms in.
+ * @returns Multiplier to apply to the zoom.
+ */
+export function computeWheelZoomFactor(deltaYInPixels: number): number {
+  const zoomFactor = Math.pow(WHEEL_ZOOM_STEP, -deltaYInPixels / PIXELS_PER_WHEEL_NOTCH);
+  return Math.min(MAX_ZOOM_FACTOR_PER_WHEEL_EVENT, Math.max(1 / MAX_ZOOM_FACTOR_PER_WHEEL_EVENT, zoomFactor));
 }
 
 /**

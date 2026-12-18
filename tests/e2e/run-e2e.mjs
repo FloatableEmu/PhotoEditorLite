@@ -464,6 +464,24 @@ async function main() {
       panSelectedByH === 1 && !beforePanShot.equals(afterPanShot) && describeDifferences(pannedExport.pixels, fillExpected, 64).length === 0 && panHoverCursor === "grab" && panDragCursor === "grabbing",
       `${panSelectedByH} ${panHoverCursor} ${panDragCursor}`,
     );
+
+    // Wheel / two-finger swipe pans (zoom stays 100%); Ctrl+wheel / pinch zooms.
+    const wheelStart = await readFillOrigin();
+    const beforeWheelShot = await fillPage.screenshot({ clip: panClip });
+    await fillPage.mouse.move(wheelStart.originX + 4, wheelStart.originY + 4);
+    await fillPage.mouse.wheel(30, 20);
+    await fillPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const afterWheelShot = await fillPage.screenshot({ clip: panClip });
+    const wheelPanStatus = await fillPage.textContent("#status-bar");
+    await fillPage.keyboard.down("Control");
+    await fillPage.mouse.wheel(0, -100);
+    await fillPage.keyboard.up("Control");
+    const ctrlWheelStatus = await fillPage.textContent("#status-bar");
+    check(
+      "wheel pans without zooming; Ctrl+wheel zooms one step",
+      !beforeWheelShot.equals(afterWheelShot) && wheelPanStatus.includes("· 100% ·") && ctrlWheelStatus.includes("· 115% ·"),
+      `${wheelPanStatus} | ${ctrlWheelStatus}`,
+    );
     await fillPage.click('[data-action="zoom-actual"]');
     await fillPage.keyboard.press("m");
     await fillPage.click('#tool-bar [data-tool="fill"]');
