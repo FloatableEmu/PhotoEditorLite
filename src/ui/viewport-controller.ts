@@ -770,8 +770,8 @@ export class ViewportController {
   /**
    * Wheel input, shaped for trackpads as well as mice:
    * - Ctrl+wheel / pinch always zooms around the cursor (Windows reports a pinch as Ctrl+wheel)
-   * - plain wheel / two-finger swipe pans in "pan" mode (Shift+wheel pans sideways on a mouse)
-   *   and zooms in "zoom" mode
+   * - plain wheel / two-finger swipe pans in "pan" mode, both axes (Shift+wheel pans sideways on a mouse)
+   * - in "zoom" mode a vertical or sideways swipe zooms
    */
   private attachWheelHandler(): void {
     this.elements.container.addEventListener(
@@ -780,7 +780,11 @@ export class ViewportController {
         event.preventDefault();
         const { deltaX, deltaY } = this.readWheelDeltaInPixels(event);
         if (event.ctrlKey || event.metaKey || this.wheelBehaviour.mode === "zoom") {
-          const zoomFactor = computeWheelZoomFactor(deltaY, this.wheelBehaviour.zoomSensitivity);
+          // A pinch or Ctrl+wheel zooms on the vertical delta. In Zoom mode a sideways two-finger
+          // swipe zooms too (fingers right = in, left = out), whichever axis moved more.
+          const isModifierZoom = event.ctrlKey || event.metaKey;
+          const zoomDelta = isModifierZoom ? deltaY : pickDominantDelta(deltaX, deltaY);
+          const zoomFactor = computeWheelZoomFactor(zoomDelta, this.wheelBehaviour.zoomSensitivity);
           this.setView(zoomAroundPoint(this.view, zoomFactor, this.getScreenPoint(event)));
           return;
         }
@@ -914,6 +918,15 @@ export class ViewportController {
       }
     });
   }
+}
+
+/**
+ * @param deltaX - Horizontal wheel delta in pixels.
+ * @param deltaY - Vertical wheel delta in pixels.
+ * @returns The delta of whichever axis moved more (vertical on a tie).
+ */
+export function pickDominantDelta(deltaX: number, deltaY: number): number {
+  return Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
 }
 
 /**

@@ -494,11 +494,14 @@ async function main() {
     await fillPage.mouse.move(zoomModeStart.originX + 4, zoomModeStart.originY + 4);
     await fillPage.mouse.wheel(0, -100);
     const zoomModeStatus = await fillPage.textContent("#status-bar");
+    // A sideways swipe zooms in Zoom mode (deltaX -100 = fingers right = one step in).
+    await fillPage.mouse.wheel(-100, 0);
+    const sidewaysZoomStatus = await fillPage.textContent("#status-bar");
     await fillPage.click(".status-bar .wheel-mode-indicator");
     const indicatorAfterClick = await readWheelIndicator();
     check(
       "wheel mode shows in the status bar; Z and a click switch it; Zoom mode wheel zooms",
-      indicatorAtStart === "Wheel: Pan" && indicatorAfterHotkey === "Wheel: Zoom" && zoomModeStatus.includes("· 115% ·") && indicatorAfterClick === "Wheel: Pan",
+      indicatorAtStart === "Wheel: Pan" && indicatorAfterHotkey === "Wheel: Zoom" && zoomModeStatus.includes("· 115% ·") && sidewaysZoomStatus.includes("· 132.") && indicatorAfterClick === "Wheel: Pan",
       `${indicatorAtStart} -> ${indicatorAfterHotkey} -> ${indicatorAfterClick}; ${zoomModeStatus}`,
     );
     await fillPage.click('[data-action="open-settings"]');
@@ -551,10 +554,16 @@ async function main() {
     const verticalTrack = await fillPage.locator("#scroll-bar-vertical").boundingBox();
     await fillPage.mouse.click(verticalTrack.x + verticalTrack.width / 2, verticalTrack.y + verticalTrack.height - 4);
     const verticalAfter = await verticalThumb.boundingBox();
+    // Pan mode: a sideways two-finger swipe moves the horizontal thumb only.
+    const horizontalBeforeSwipe = await horizontalThumb.boundingBox();
+    await fillPage.mouse.move(thumbBox.x + thumbBox.width / 2, thumbBox.y - 100);
+    await fillPage.mouse.wheel(60, 0);
+    const horizontalAfterSwipe = await horizontalThumb.boundingBox();
+    const verticalAfterSwipe = await verticalThumb.boundingBox();
     check(
-      "scroll bar thumb drag pans without editing; track press pages",
-      Math.abs(thumbBoxAfter.x - thumbBox.x - 40) <= 1 && !beforeThumbShot.equals(afterThumbShot) && describeDifferences(exportAfterScroll.pixels, fillExpected, 64).length === 0 && verticalAfter.y > verticalBefore.y,
-      `thumb ${thumbBox.x} -> ${thumbBoxAfter.x}; vertical ${verticalBefore.y} -> ${verticalAfter.y}; origin ${originBeforeThumbDrag.originX}`,
+      "scroll bar thumb drag pans without editing; track press pages; sideways swipe moves the horizontal bar",
+      Math.abs(thumbBoxAfter.x - thumbBox.x - 40) <= 1 && !beforeThumbShot.equals(afterThumbShot) && describeDifferences(exportAfterScroll.pixels, fillExpected, 64).length === 0 && verticalAfter.y > verticalBefore.y && horizontalAfterSwipe.x > horizontalBeforeSwipe.x && verticalAfterSwipe.y === verticalAfter.y,
+      `swipe ${horizontalBeforeSwipe.x} -> ${horizontalAfterSwipe.x}; thumb ${thumbBox.x} -> ${thumbBoxAfter.x}; vertical ${verticalBefore.y} -> ${verticalAfter.y}; origin ${originBeforeThumbDrag.originX}`,
     );
     await fillPage.evaluate(() => window.localStorage.removeItem("photoeditorlite.settings"));
     await fillPage.click('[data-action="zoom-actual"]');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeWheelZoomFactor } from "../../src/ui/viewport-controller";
+import { computeWheelZoomFactor, pickDominantDelta } from "../../src/ui/viewport-controller";
 
 describe("computeWheelZoomFactor", () => {
   it("scales the step by the sensitivity", () => {
@@ -21,5 +21,13 @@ describe("computeWheelZoomFactor", () => {
   it("caps a huge delta at 2x either way", () => {
     expect(computeWheelZoomFactor(-100000)).toBe(2);
     expect(computeWheelZoomFactor(100000)).toBe(0.5);
+  });
+});
+
+describe("pickDominantDelta", () => {
+  it("uses the axis that moved more", () => {
+    expect(pickDominantDelta(-30, 4)).toBe(-30);
+    expect(pickDominantDelta(2, 10)).toBe(10);
+    expect(pickDominantDelta(5, -5)).toBe(-5);
   });
 });
