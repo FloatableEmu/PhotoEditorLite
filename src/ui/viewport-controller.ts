@@ -117,6 +117,8 @@ export class ViewportController {
   private colorSelectHandler: ((documentPoint: Point, modifiers: SelectionModifiers) => void) | null = null;
   /** Explains to the user why a press did nothing (locked layer, colour layer…). */
   private blockedActionHandler: ((message: string) => void) | null = null;
+  /** Cuts the selection to its own layer before Move or Transform acts on it; returns that layer. */
+  private selectionLiftHandler: (() => LayerNode | null) | null = null;
 
   /**
    * @param elements - DOM elements of the viewport.
@@ -413,7 +415,12 @@ export class ViewportController {
       this.requestRender();
       return;
     }
-    if (this.toolState.getTool() === "transform" && this.tryStartTransformGesture(event, screenPoint, documentPoint)) {
+    const tool = this.toolState.getTool();
+    if ((tool === "move" || tool === "transform") && this.store.getDocument().selection) {
+      this.liftSelectionAndStartGesture(event, screenPoint, documentPoint);
+      return;
+    }
+    if (tool === "transform" && this.tryStartTransformGesture(event, screenPoint, documentPoint)) {
       return;
     }
     if (this.toolState.getTool() === "crop") {
@@ -434,6 +441,24 @@ export class ViewportController {
     if (selectedNode) {
       this.tryStartMoveGesture(event.pointerId, selectedNode, documentPoint);
     }
+  }
+
+  /**
+   * Move or Transform press while something is selected: the selected pixels
+   * of the active layer are cut to their own layer first (one undo step),
+   * then the press drags that layer. With Transform the press is checked
+   * against the new layer's handles, so pressing inside it moves it.
+   */
+  private liftSelectionAndStartGesture(event: PointerEvent, screenPoint: Point, documentPoint: Point): void {
+    const liftedLayer = this.selectionLiftHandler?.();
+    if (!liftedLayer) {
+      return;
+    }
+    if (this.toolState.getTool() === "transform") {
+      this.tryStartTransformGesture(event, screenPoint, documentPoint);
+      return;
+    }
+    this.tryStartMoveGesture(event.pointerId, liftedLayer, documentPoint);
   }
 
   /**
@@ -740,6 +765,13 @@ export class ViewportController {
    */
   setBlockedActionHandler(handler: (message: string) => void): void {
     this.blockedActionHandler = handler;
+  }
+
+  /**
+   * @param handler - Cuts the selection to a new active layer for Move and Transform; returns it, or null when it cannot (and says why).
+   */
+  setSelectionLiftHandler(handler: () => LayerNode | null): void {
+    this.selectionLiftHandler = handler;
   }
 
   /** Accepts image files dragged in from the OS and assets from the Assets panel. */

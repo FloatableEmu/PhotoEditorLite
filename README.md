@@ -15,7 +15,8 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Transform: resize, rotate, skew, distort | Done (see "Using the Transform tool") |
 | Crop: canvas and per layer | Done (see "Using the Crop tool") |
 | Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
-| Selection: Matching Colour, Shaped Select, Brush Select, Select All, Deselect, Invert | Done (see "Selecting"); tools don't use the selection yet |
+| Selection: Matching Colour, Shaped Select, Brush Select, Select All, Deselect, Invert | Done (see "Selecting") |
+| Tools respect the selection: Paint Bucket, Delete, Copy/Cut to Layer, crop to selection, Move and Transform | Done (see "Working with a selection") |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
 | Export dialog: PNG, JPG (background colour, default #FFFFFF, and quality) and SVG (one image layer per layer) | Done (see "Exporting") |
@@ -136,13 +137,14 @@ Every fill is one undo step.
 
 ## Selecting
 
-The selection is the area that later tools will work on. It is shown with marching ants; weakly selected (feathered) pixels get a faint blue tint. The status bar shows its size. Every selection change is one undo step. The selection never changes what is exported.
+The selection is the area the Paint Bucket, Delete, Copy/Cut to Layer, crop, Move and Transform work on. It is shown with marching ants; weakly selected (feathered) pixels get a faint blue tint. The status bar shows its size. Every selection change is one undo step. The selection never changes what is exported.
 
 **Matching Colour Selection (W):** click a pixel to select the pixels of the **active layer** that match its colour.
 
 - **New / Add / Subtract / Intersect** choose how a click combines with the current selection. Holding **Shift** adds, **Alt** subtracts, **Shift+Alt** intersects.
 - **Tolerance**, **Contiguous**, **Edge blend** and **Feather** work like the Paint Bucket's. Feather is measured in canvas pixels.
 - **Transparent pixels** off: fully transparent pixels are never selected, and half-transparent ones are half selected.
+- **Close gaps** (default 1 px, 0 = off): when adding (Add mode or Shift), a gap up to this wide between the selection and the added area is filled, so the two become one area. This closes the thin margin of anti-aliased border pixels between two wand clicks. Gaps inside one click are never filled. All three selection tools use it.
 
 **Shaped Select (S):** pick a shape in the options bar.
 
@@ -159,7 +161,16 @@ The options bar wraps onto a second or third row when the window is too narrow f
 
 **Ctrl+A** selects the whole canvas, **Ctrl+D** deselects, **Ctrl+Shift+I** inverts (the All, Deselect and Invert buttons do the same). With **Transparent pixels** off, Invert also leaves the active layer's transparent pixels unselected. Cropping or resizing the canvas keeps the selection over the same pixels.
 
-The Paint Bucket, Delete, Crop and Transform don't use the selection yet; that comes in a later step.
+### Working with a selection
+
+Every command below works on the **active layer** and is one undo step. A soft (feathered) selection acts partly: a pixel selected at 25% is filled, cleared or copied at 25%.
+
+- **Paint Bucket:** fills only inside the selection. The flood stops at the selection's edge, and Feather never reaches past it. Clicking outside the selection does nothing.
+- **Delete:** clears the selected pixels (they become transparent). The selection stays. With nothing selected, Delete still deletes the layer.
+- **Copy to Layer (Ctrl+J)** / **Cut to Layer (Ctrl+Shift+J):** the selected pixels become a new layer just above, exactly where they were, including on rotated or distorted layers. The new layer is only as big as what it holds. Cut also clears them from the original. The selection is removed and the new layer becomes active. A copy works on a locked layer; a cut does not.
+- **Move (M):** dragging cuts the selected pixels to a new layer first, then moves that layer.
+- **Transform (T):** choosing Transform cuts the selected pixels to a new layer, so the handles go around just those pixels. Deselect first (Ctrl+D) to transform the whole layer.
+- **Crop tool:** **Canvas to Selection** crops the canvas to the selection's bounding box. **Layer to Selection** crops the active layer to the smallest box holding its selected, non-transparent pixels. It is non-destructive like every layer crop, so dragging the handles back out restores the rest.
 
 ## Assets panel
 
