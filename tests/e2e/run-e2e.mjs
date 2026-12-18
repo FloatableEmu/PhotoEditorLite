@@ -442,7 +442,30 @@ async function main() {
     await fillPage.keyboard.press("m");
     const moveSelectedByM = await fillPage.locator('#tool-bar [data-tool="move"].selected').count();
     const toolTooltips = await fillPage.$$eval("#tool-bar [data-tool]", (buttons) => buttons.map((button) => button.title));
-    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)", toolTooltips.join("|"));
+    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Pan (H)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)", toolTooltips.join("|"));
+
+    // Pan tool: H selects it, a left drag moves the view (the canvas shifts on screen)
+    // without touching the layer, and the cursor shows an open then closed hand.
+    await fillPage.keyboard.press("h");
+    const panSelectedByH = await fillPage.locator('#tool-bar [data-tool="pan"].selected').count();
+    const panStart = await readFillOrigin();
+    const panClip = { x: panStart.originX - 20, y: panStart.originY - 20, width: 56, height: 52 };
+    const beforePanShot = await fillPage.screenshot({ clip: panClip });
+    await fillPage.mouse.move(panStart.originX + 4, panStart.originY + 4);
+    const panHoverCursor = await fillPage.$eval("#viewport", (element) => element.style.cursor);
+    await fillPage.mouse.down();
+    await fillPage.mouse.move(panStart.originX + 34, panStart.originY + 24, { steps: 4 });
+    const panDragCursor = await fillPage.$eval("#viewport", (element) => element.style.cursor);
+    await fillPage.mouse.up();
+    const afterPanShot = await fillPage.screenshot({ clip: panClip });
+    const pannedExport = await exportAndDecode(fillPage, "after-pan.png");
+    check(
+      "H selects Pan; dragging pans the view without moving the layer",
+      panSelectedByH === 1 && !beforePanShot.equals(afterPanShot) && describeDifferences(pannedExport.pixels, fillExpected, 64).length === 0 && panHoverCursor === "grab" && panDragCursor === "grabbing",
+      `${panSelectedByH} ${panHoverCursor} ${panDragCursor}`,
+    );
+    await fillPage.click('[data-action="zoom-actual"]');
+    await fillPage.keyboard.press("m");
     await fillPage.click('#tool-bar [data-tool="fill"]');
     await fillPage.fill("#fill-color", "#ff0000");
 

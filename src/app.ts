@@ -960,6 +960,7 @@ export class PhotoshopLiteApp {
         c: () => this.toolState.setTool("crop"),
         g: () => this.toolState.setTool("fill"),
         m: () => this.toolState.setTool("move"),
+        h: () => this.toolState.setTool("pan"),
         "Ctrl+t": () => this.toolState.setTool("transform"),
         w: () => this.toolState.setTool("color-select"),
         s: () => this.toolState.setTool("shape-select"),

@@ -103,6 +103,8 @@ export class ViewportController {
   private renderPending = false;
   private activeGesture: PointerGesture | null = null;
   private isSpaceHeld = false;
+  /** Last pointer position over the viewport, so the cursor can update on key changes. */
+  private lastHoverScreenPoint: Point | null = null;
   /** Increments per drag so each drag is exactly one undo step. */
   private gestureSequence = 0;
   private readonly viewListeners = new Set<() => void>();
@@ -139,7 +141,10 @@ export class ViewportController {
     this.attachWheelHandler();
     this.attachKeyboardPanHandlers();
     this.attachDropHandlers();
-    toolState.subscribe(() => this.requestRender());
+    toolState.subscribe(() => {
+      this.requestRender();
+      this.refreshHoverCursor();
+    });
     this.handleResize();
   }
 
@@ -369,8 +374,9 @@ export class ViewportController {
   }
 
   /**
-   * Pointer handling: middle button or Space+left pans; left button selects
-   * the topmost layer under the cursor and drags it.
+   * Pointer handling: middle button, Space+left, or left with the Pan tool
+   * pans; otherwise the left button selects the topmost layer under the
+   * cursor and drags it.
    */
   private attachPointerHandlers(): void {
     const container = this.elements.container;
@@ -384,10 +390,27 @@ export class ViewportController {
         if (finishedGesture.kind === "tool-interaction") {
           this.finishToolInteraction(event);
         }
+        if (finishedGesture.kind === "pan") {
+          // Drop the "grabbing" hand back to whatever the tool shows on hover.
+          this.updateHoverCursor(this.getScreenPoint(event));
+        }
       }
     };
     container.addEventListener("pointerup", finishGesture);
     container.addEventListener("pointercancel", finishGesture);
+  }
+
+  /**
+   * A press pans the view instead of reaching the active tool when it is the
+   * middle button, or the left button with Space held or the Pan tool active.
+   * @param event - The pointerdown event.
+   * @returns True when the press should start a pan.
+   */
+  private isPanPress(event: PointerEvent): boolean {
+    if (event.button === 1) {
+      return true;
+    }
+    return event.button === 0 && (this.isSpaceHeld || this.toolState.getTool() === "pan");
   }
 
   /** Starts a pan, a transform, or a layer move, depending on the tool and target. */
@@ -396,11 +419,11 @@ export class ViewportController {
       return;
     }
     const screenPoint = this.getScreenPoint(event);
-    const wantsPan = event.button === 1 || (event.button === 0 && this.isSpaceHeld);
-    if (wantsPan) {
+    if (this.isPanPress(event)) {
       event.preventDefault();
       this.activeGesture = { kind: "pan", pointerId: event.pointerId, startScreen: screenPoint, startView: this.view };
       this.elements.container.setPointerCapture(event.pointerId);
+      this.elements.container.style.cursor = "grabbing";
       return;
     }
     if (event.button !== 0) {
@@ -596,6 +619,7 @@ export class ViewportController {
     const screenPoint = this.getScreenPoint(event);
     const interactionOwnsTool = this.toolInteraction?.handlesTool(this.toolState.getTool()) ?? false;
     if (!gesture) {
+      this.lastHoverScreenPoint = screenPoint;
       this.updateHoverCursor(screenPoint);
       if (interactionOwnsTool) {
         this.toolInteraction?.pointerMove(screenToDocument(this.view, screenPoint), event);
@@ -659,6 +683,14 @@ export class ViewportController {
   private updateHoverCursor(screenPoint: Point): void {
     const container = this.elements.container;
     const document = this.store.getDocument();
+    if (this.activeGesture?.kind === "pan") {
+      container.style.cursor = "grabbing";
+      return;
+    }
+    if (this.isSpaceHeld || this.toolState.getTool() === "pan") {
+      container.style.cursor = "grab";
+      return;
+    }
     const activeNode = this.findActiveVisibleNode();
     if (["crop", "fill", "color-select", "shape-select", "brush-select"].includes(this.toolState.getTool())) {
       container.style.cursor = "crosshair";
@@ -697,7 +729,10 @@ export class ViewportController {
   private attachKeyboardPanHandlers(): void {
     window.addEventListener("keydown", (event) => {
       if (event.code === "Space" && !isKeyboardOwnedByControl(event.target)) {
-        this.isSpaceHeld = true;
+        if (!this.isSpaceHeld) {
+          this.isSpaceHeld = true;
+          this.refreshHoverCursor();
+        }
         event.preventDefault();
       }
       const interaction = this.toolInteraction;
@@ -709,11 +744,20 @@ export class ViewportController {
     window.addEventListener("keyup", (event) => {
       if (event.code === "Space") {
         this.isSpaceHeld = false;
+        this.refreshHoverCursor();
       }
     });
     window.addEventListener("blur", () => {
       this.isSpaceHeld = false;
+      this.refreshHoverCursor();
     });
+  }
+
+  /** Re-applies the hover cursor at the last known pointer position (after Space or a tool change). */
+  private refreshHoverCursor(): void {
+    if (this.lastHoverScreenPoint) {
+      this.updateHoverCursor(this.lastHoverScreenPoint);
+    }
   }
 
   /**
