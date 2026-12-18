@@ -16,7 +16,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .toolbar { display: flex; gap: 6px; padding: 6px; background: var(--panel-bg); border-bottom: 1px solid var(--border); }
 .toolbar-spacer { flex: 1; }
 .workspace { display: grid; grid-template-columns: 44px 1fr 280px; min-height: 0; }
-.tool-bar { display: flex; flex-direction: column; gap: 4px; padding: 6px 5px; background: var(--panel-bg); border-right: 1px solid var(--border); }
+.tool-bar { display: flex; flex-direction: column; gap: 4px; padding: 6px 5px; background: var(--panel-bg); border-right: 1px solid var(--border); overflow-y: auto; min-height: 0; }
 .tool-bar button { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
 .tool-bar button.selected { background: #34486b; border-color: var(--accent); }
 .tool-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -76,6 +76,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .overlay .brush-cursor { fill: none; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #000); }
 .tool-options label { display: flex; gap: 4px; align-items: center; margin-right: 8px; }
 #fill-tolerance { width: 56px; }
+#paint-options input[type="number"] { width: 48px; }
 #fill-color { width: 32px; height: 22px; padding: 0; border: 1px solid var(--border); background: none; }
 .overlay .transform-handle { fill: #fff; stroke: var(--accent); stroke-width: 1; }
 .asset-panel { display: flex; flex-direction: column; min-height: 0; }

@@ -10,9 +10,10 @@
  * command cannot run, and commits the result.
  */
 import type { DocumentStore } from "../document/document-store";
-import { createImageLayer, findLayerById, type ImageDocument, type ImageLayer } from "../document/document-model";
+import { createImageLayer, type ImageDocument, type ImageLayer } from "../document/document-model";
 import { computeFillRegion, type RgbaImage } from "../document/flood-fill";
-import { insertLayerAbove, isLayerEffectivelyLocked, isLayerEffectivelyVisible } from "../document/layer-operations";
+import { insertLayerAbove } from "../document/layer-operations";
+import { findEditableImageLayer, type LayerAccess } from "./editable-layer";
 import { applyLayerCrop, cropCanvasToRect, cropLayerToSourceRect, mapSourceRectToQuad } from "../document/crop-operations";
 import { mapSelectionToLayer } from "../document/selection-mask";
 import { clearSelectedPixels, copySelectedPixels, findSelectedPixelsRect } from "../document/selection-pixels";
@@ -33,9 +34,6 @@ export interface SelectionCommandHooks {
     documentChange?: (document: ImageDocument) => ImageDocument,
   ): void;
 }
-
-/** Whether a command only reads the layer (copy) or changes it (clear, cut, crop). */
-type LayerAccess = "read" | "change";
 
 /** The active layer's pixels with the selection mapped onto them. */
 interface SelectedLayerPixels {
@@ -190,36 +188,17 @@ export class SelectionCommands {
       this.hooks.showMessage(`Select an area first, then ${commandName} it.`, "warning");
       return null;
     }
-    const layer = this.findUsableActiveLayer(document, access, commandName);
-    const image = layer ? this.renderer.readPixelSource(layer.pixelSourceId) : null;
-    if (!layer || !image) {
+    const found = findEditableImageLayer(document, access, `${commandName} the selected area`);
+    if ("refusal" in found) {
+      this.hooks.showMessage(found.refusal, "warning");
+      return null;
+    }
+    const layer = found.layer;
+    const image = this.renderer.readPixelSource(layer.pixelSourceId);
+    if (!image) {
       return null;
     }
     return { layer, image, sourceMask: mapSelectionToLayer(layer, selection, document.widthPx, document.heightPx) };
-  }
-
-  /**
-   * @param document - Current document.
-   * @param access - "change" also refuses locked layers.
-   * @param commandName - Verb for messages.
-   * @returns The active layer when it is a visible image layer (and unlocked, for changes).
-   */
-  private findUsableActiveLayer(document: ImageDocument, access: LayerAccess, commandName: string): ImageLayer | undefined {
-    const activeLayer = findLayerById(document, document.activeLayerId);
-    if (!activeLayer || !isLayerEffectivelyVisible(document, activeLayer.id)) {
-      this.hooks.showMessage(`Select a visible layer to ${commandName} the selected area from.`, "warning");
-      return undefined;
-    }
-    if (activeLayer.kind !== "image") {
-      const kindName = activeLayer.kind === "group" ? "a group" : "a colour layer";
-      this.hooks.showMessage(`The active layer is ${kindName}: select one image layer in the Layers panel to ${commandName} the selected area.`, "warning");
-      return undefined;
-    }
-    if (access === "change" && isLayerEffectivelyLocked(document, activeLayer.id)) {
-      this.hooks.showMessage(`"${activeLayer.name}" is locked.`, "warning");
-      return undefined;
-    }
-    return activeLayer;
   }
 
   /** Explains that the selection covers no pixels of the layer. */

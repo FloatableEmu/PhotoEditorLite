@@ -442,7 +442,7 @@ async function main() {
     await fillPage.keyboard.press("m");
     const moveSelectedByM = await fillPage.locator('#tool-bar [data-tool="move"].selected').count();
     const toolTooltips = await fillPage.$$eval("#tool-bar [data-tool]", (buttons) => buttons.map((button) => button.title));
-    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)", toolTooltips.join("|"));
+    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)|Paint Brush (B)|Draw (N)|Eraser (E)", toolTooltips.join("|"));
     await fillPage.click('#tool-bar [data-tool="fill"]');
     await fillPage.fill("#fill-color", "#ff0000");
 
@@ -762,6 +762,77 @@ async function main() {
         describeDifferences(afterCropUndoExport.pixels, fillExpected, 16).length === 0,
       );
       await fillPage.keyboard.press("Control+d");
+    }
+    // 6b7. Paint Brush (B), Draw (N) and Eraser (E), in red (the Paint Bucket colour).
+    {
+      const readPixel = (exported, pixelX, pixelY) => [...exported.pixels.subarray((pixelY * 16 + pixelX) * 4, (pixelY * 16 + pixelX) * 4 + 4)].join(",");
+      /** Pixels that differ from the fixture, as "x,y". */
+      const listChangedPixels = (exported) => describeDifferences(exported.pixels, fillExpected, 16).map((line) => line.match(/^\((\d+,\d+)\)/)?.[1]);
+      await fillPage.click('#tool-bar [data-tool="draw"]');
+      await fillPage.fill("#paint-size", "1");
+      await fillPage.click('#tool-bar [data-tool="draw"]');
+      await dragFillPixels(9, 1, 13, 1);
+      const drawnLine = await exportAndDecode(fillPage, "draw-line.png");
+      await fillPage.keyboard.down("Shift");
+      await clickFillPixel(13, 4);
+      await fillPage.keyboard.up("Shift");
+      const shiftLine = await exportAndDecode(fillPage, "draw-shift-line.png");
+      await fillPage.keyboard.press("Control+z");
+      const afterOneUndo = await exportAndDecode(fillPage, "draw-undo-shift-line.png");
+      await fillPage.keyboard.press("Control+z");
+      const afterTwoUndos = await exportAndDecode(fillPage, "draw-undo-line.png");
+      check(
+        "Draw at 1 px colours exactly the pixels along the path; Shift+click draws a straight line; each stroke is one undo step",
+        listChangedPixels(drawnLine).join(" ") === "9,1 10,1 11,1 12,1 13,1" &&
+          readPixel(drawnLine, 11, 1) === "255,0,0,255" &&
+          listChangedPixels(shiftLine).join(" ") === "9,1 10,1 11,1 12,1 13,1 13,2 13,3 13,4" &&
+          listChangedPixels(afterOneUndo).length === 5 &&
+          listChangedPixels(afterTwoUndos).length === 0,
+        `${listChangedPixels(drawnLine).join(" ")} | ${listChangedPixels(shiftLine).join(" ")}`,
+      );
+
+      // Eraser, hard, 3 px, one click: the 3 x 3 block around the pixel becomes transparent.
+      await fillPage.click('#tool-bar [data-tool="eraser"]');
+      await fillPage.fill("#paint-size", "3");
+      await fillPage.fill("#paint-hardness", "100");
+      await fillPage.click('#tool-bar [data-tool="eraser"]');
+      await clickFillPixel(11, 8);
+      const erased = await exportAndDecode(fillPage, "eraser.png");
+      await fillPage.keyboard.press("Control+z");
+      check(
+        "Eraser clears the pixels under it",
+        readPixel(erased, 11, 8) === "0,0,0,0" && readPixel(erased, 11, 6) === "255,255,255,255" && readPixel(erased, 14, 8) === "255,255,255,255",
+        `${readPixel(erased, 11, 8)} | ${readPixel(erased, 10, 8)} | ${readPixel(erased, 11, 6)}`,
+      );
+
+      // Paint Brush with a selection (columns 2..5, rows 2..4): a wide stroke along row 3 paints only inside it.
+      await fillPage.click('#tool-bar [data-tool="shape-select"]');
+      const { originX, originY } = await readFillOrigin();
+      await fillPage.mouse.move(originX + 2, originY + 2);
+      await fillPage.mouse.down();
+      await fillPage.mouse.move(originX + 6, originY + 5, { steps: 8 });
+      await fillPage.mouse.up();
+      await fillPage.click('#tool-bar [data-tool="paint-brush"]');
+      await fillPage.fill("#paint-size", "8");
+      await fillPage.click('#tool-bar [data-tool="paint-brush"]');
+      await dragFillPixels(0, 3, 15, 3);
+      const painted = await exportAndDecode(fillPage, "paint-in-selection.png");
+      const paintedPixels = listChangedPixels(painted);
+      await fillPage.keyboard.press("Control+z");
+      await fillPage.keyboard.press("Control+d");
+      const afterPaintUndo = await exportAndDecode(fillPage, "paint-undone.png");
+      check(
+        "Paint Brush paints only inside the selection, as one undo step",
+        paintedPixels.length > 0 &&
+          paintedPixels.every((pixel) => {
+            const [pixelX, pixelY] = pixel.split(",").map(Number);
+            return pixelX >= 2 && pixelX <= 5 && pixelY >= 2 && pixelY <= 4;
+          }) &&
+          readPixel(painted, 4, 3).startsWith("255,") &&
+          readPixel(painted, 4, 3) !== "255,255,255,255" &&
+          listChangedPixels(afterPaintUndo).length === 0,
+        `${paintedPixels.join(" ")} | ${readPixel(painted, 4, 3)}`,
+      );
     }
     await fillPage.click('#tool-bar [data-tool="fill"]');
 

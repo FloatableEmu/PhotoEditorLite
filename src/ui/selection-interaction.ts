@@ -26,7 +26,7 @@ import {
 import type { DocumentStore } from "../document/document-store";
 import type { ToolKind } from "./tool-state";
 import type { SelectionController, SelectionModifiers } from "./selection-controller";
-import { readWholeNumberInput } from "./form-inputs";
+import { readWholeNumberInput, stepSizeInput } from "./form-inputs";
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 /** A polygon closes when a click lands this close (screen pixels) to its first corner. */
@@ -259,13 +259,7 @@ export class SelectionInteraction implements CanvasToolInteraction {
 
   /** Grows or shrinks the brush by about 10% per key press. */
   private stepBrushSize(direction: 1 | -1): void {
-    const sizeInput = this.optionsBar.querySelector<HTMLInputElement>("#brush-select-size");
-    if (!sizeInput) {
-      return;
-    }
-    const currentSize = this.readBrushSize();
-    const step = Math.max(1, Math.round(currentSize * 0.1));
-    sizeInput.value = String(Math.min(MAX_BRUSH_SIZE_PX, Math.max(1, currentSize + direction * step)));
+    stepSizeInput(this.optionsBar.querySelector<HTMLInputElement>("#brush-select-size"), 1, MAX_BRUSH_SIZE_PX, DEFAULT_BRUSH_SIZE_PX, direction);
   }
 
   /** Makes the shape buttons act as one radio group; switching shape drops an unfinished polygon. */
@@ -294,8 +288,8 @@ function appendPolyline(overlay: SVGSVGElement, screenPoints: readonly Point[], 
   return element;
 }
 
-/** Adds a circle outline to the overlay. */
-function appendCircle(overlay: SVGSVGElement, centre: Point, radius: number, className: string): void {
+/** Adds a circle outline to the overlay (also the painting tools' brush cursor). */
+export function appendCircle(overlay: SVGSVGElement, centre: Point, radius: number, className: string): void {
   const circle = window.document.createElementNS(SVG_NAMESPACE, "circle");
   circle.setAttribute("cx", String(centre.x));
   circle.setAttribute("cy", String(centre.y));

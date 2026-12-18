@@ -69,6 +69,7 @@ import { readWholeNumberInput } from "./ui/form-inputs";
 import { SelectionController } from "./ui/selection-controller";
 import { SelectionInteraction } from "./ui/selection-interaction";
 import { SelectionCommands } from "./ui/selection-commands";
+import { BrushInteraction } from "./ui/brush-interaction";
 import { mapSelectionToLayer } from "./document/selection-mask";
 import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
 import { StatusBar } from "./ui/status-bar";
@@ -175,7 +176,7 @@ export class PhotoshopLiteApp {
       this.statusBar.showMessage(message, kind),
     );
     this.viewport.setColorSelectHandler((documentPoint, modifiers) => this.selectionController.selectMatchingColourAt(documentPoint, modifiers));
-    this.viewport.setToolInteraction(
+    this.viewport.addToolInteraction(
       new SelectionInteraction(this.store, this.selectionController, elements.optionsBar, () => this.toolState.getTool()),
     );
     this.selectionCommands = new SelectionCommands(this.store, this.renderer, {
@@ -187,6 +188,12 @@ export class PhotoshopLiteApp {
     this.viewport.setSelectionLiftHandler(() => this.selectionCommands.liftSelectionForTransform());
     // Transform with a selection acts on the selected pixels: they are cut to their own layer first.
     this.toolState.subscribe(() => this.liftSelectionForTransformTool());
+    this.viewport.addToolInteraction(
+      new BrushInteraction(this.store, this.renderer, elements.optionsBar, () => this.toolState.getTool(), {
+        showMessage: (message, kind) => this.statusBar.showMessage(message, kind),
+        allocatePixelSourceId: () => this.allocatePixelSourceId(),
+      }),
+    );
     this.attachColorPopover(elements);
     this.viewport.setFillHandler((documentPoint) => this.fillActiveLayerAt(documentPoint));
     this.viewport.setBlockedActionHandler((message) => this.statusBar.showMessage(message, "warning"));
@@ -922,7 +929,7 @@ export class PhotoshopLiteApp {
       }
       return input;
     };
-    // Paint Bucket colour (also the starting colour of new colour layers, and the future brush colour).
+    // Paint Bucket colour, shared with Paint Brush and Draw (also the starting colour of new colour layers).
     this.colorPopover.bindSwatchInput(requireColorInput(elements.optionsBar, "#fill-color"));
     this.colorPopover.bindSwatchInput(requireColorInput(elements.exportDialog, '[data-role="jpeg-background"]'));
     // Colour that Shaped Select and Brush Select match when "Swatch colour" is chosen.
@@ -931,7 +938,7 @@ export class PhotoshopLiteApp {
     this.colorPopover.trackInput(elements.layerPanel.colorInput);
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Plus / Ctrl+Minus (zoom in / out), Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Plus / Ctrl+Minus (zoom in / out), Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), B (paint brush), N (draw), E (eraser), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -964,6 +971,9 @@ export class PhotoshopLiteApp {
         w: () => this.toolState.setTool("color-select"),
         s: () => this.toolState.setTool("shape-select"),
         q: () => this.toolState.setTool("brush-select"),
+        b: () => this.toolState.setTool("paint-brush"),
+        n: () => this.toolState.setTool("draw"),
+        e: () => this.toolState.setTool("eraser"),
         "Ctrl+a": () => this.selectionController.selectAll(),
         "Ctrl+d": () => this.selectionController.deselect(),
         "Ctrl+i": () => event.shiftKey && this.selectionController.invert(),

@@ -76,8 +76,19 @@
         <button type="button" data-action="layer-via-copy" title="Copy the selected pixels of the active layer to a new layer (Ctrl+J)">Copy to Layer</button>
         <button type="button" data-action="layer-via-cut" title="Move the selected pixels of the active layer to a new layer (Ctrl+Shift+J)">Cut to Layer</button>
       </span>
+      <!-- One colour for the Paint Bucket, Paint Brush and Draw. -->
+      <span class="tool-options" data-for-tools="fill paint-brush draw" hidden>
+        <label title="Paint colour (Paint Bucket, Paint Brush and Draw)">Colour <input type="color" id="fill-color" value="#000000" /></label>
+      </span>
+      <span class="tool-options" id="paint-options" data-for-tools="paint-brush draw eraser" hidden>
+        <label title="Brush diameter in canvas pixels ([ and ] change it)">Size <input type="number" id="paint-size" min="1" max="500" step="1" value="20" /> px</label>
+        <label data-for-tools="paint-brush eraser" title="100 = hard edge; lower = softer edge">Hardness <input type="number" id="paint-hardness" min="0" max="100" step="1" value="50" /> %</label>
+        <label title="The most one stroke can add (or remove)">Opacity <input type="number" id="paint-opacity" min="1" max="100" step="1" value="100" /> %</label>
+        <label data-for-tools="paint-brush eraser" title="How much each dab adds; low flow builds up where you go over the same spot">Flow <input type="number" id="paint-flow" min="1" max="100" step="1" value="100" /> %</label>
+        <label data-for-tools="paint-brush eraser" title="Distance between dabs, as a percentage of the size">Spacing <input type="number" id="paint-spacing" min="1" max="100" step="1" value="15" /> %</label>
+        <span class="options-hint">Shift+click: straight line from the last stroke.</span>
+      </span>
       <span class="tool-options" id="fill-options" hidden>
-        <label title="Fill colour">Colour <input type="color" id="fill-color" value="#000000" /></label>
         <label title="How different a colour may be (0–255) and still be filled">Tolerance <input type="number" id="fill-tolerance" min="0" max="255" step="1" value="32" /></label>
         <label title="On: only the connected area you click. Off: every matching pixel in the layer."><input type="checkbox" id="fill-contiguous" checked /> Contiguous</label>
         <label title="Colours up to this far past the tolerance (0–255) get a partial fill, so anti-aliased outlines blend without halos. Use 255 for line art; 0 = hard cut.">Edge blend <input type="number" id="fill-edge-blend" min="0" max="255" step="1" value="0" /></label>
@@ -95,6 +106,9 @@
         <button type="button" data-tool="color-select" title="Matching Colour Selection (W)" aria-label="Matching Colour Selection (W)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l11-11"/><path d="M15 3v3M15 12v3M9 9h3M18 9h3M11 5l2 2M19 5l-2 2M19 13l-2-2"/></svg></button>
         <button type="button" data-tool="shape-select" title="Shaped Select (S)" aria-label="Shaped Select (S)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" stroke-dasharray="3 2"/></svg></button>
         <button type="button" data-tool="brush-select" title="Brush Select (Q)" aria-label="Brush Select (Q)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4l6 6-8 8H6v-6z" stroke-dasharray="3 2"/><path d="M3 21h8"/></svg></button>
+        <button type="button" data-tool="paint-brush" title="Paint Brush (B)" aria-label="Paint Brush (B)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 3l-9 9"/><path d="M11 12c-3 0-5 2-5 4.5S4 21 3 21c3 0 8-1 8-5z"/></svg></button>
+        <button type="button" data-tool="draw" title="Draw (N)" aria-label="Draw (N)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3l5 5L9 20H4v-5z"/><path d="M13 6l5 5"/></svg></button>
+        <button type="button" data-tool="eraser" title="Eraser (E)" aria-label="Eraser (E)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20l-5-5 10-10 8 8-7 7z"/><path d="M8 10l6 6"/><path d="M8 20h13"/></svg></button>
       </nav>
       <section class="viewport" id="viewport" aria-label="Canvas">
         <canvas id="render-canvas"></canvas>
