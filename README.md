@@ -30,7 +30,7 @@ GitHub builds the app on every push to `main` and every pull request (workflow: 
 
 1. Open the repository's **Actions** tab, pick the latest green **Windows build** run, and scroll to **Artifacts**.
 2. Download one of:
-   - **PhotoshopLite-setup**: unzip, run `Photoshop Lite_<version>_x64-setup.exe`. Installs for the current user only, so no admin rights are needed. Adds a Start menu entry and an uninstaller. If WebView2 is missing, the installer downloads it (needs internet).
+   - **PhotoshopLite-setup**: unzip, run `Photoshop Lite_<version>_x64-setup.exe`. Installs for the current user only, so no admin rights are needed. Adds a Start menu entry and an uninstaller. WebView2 (which the app runs on) is bundled inside the installer and installed only if the PC lacks it, so no internet connection is needed. The installer is about 130 MB for that reason.
    - **PhotoshopLite-portable**: unzip and run `photoshop-lite.exe` from anywhere, such as a USB stick. Nothing is installed. Needs WebView2, which Windows 11 and up-to-date Windows 10 already have.
 3. The app isn't code-signed, so Windows SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
 

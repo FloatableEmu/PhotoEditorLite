@@ -1,6 +1,7 @@
 # Builds the Windows app on GitHub's Windows runners.
 # Outputs (download from the run's "Artifacts" section):
 #   PhotoshopLite-setup   : NSIS installer, per-user install, no admin rights needed.
+#                           Bundles the WebView2 offline installer (works with no internet).
 #   PhotoshopLite-portable: the bare .exe; runs without installing, needs WebView2
 #                           (preinstalled on Windows 11 and current Windows 10).
 name: Windows build
