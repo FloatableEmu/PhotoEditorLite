@@ -124,25 +124,45 @@ export function rasterizePolygon(polygon: readonly Point[], canvasWidth: number,
  * @returns Dab centres.
  */
 export function placeDabsAlongPath(path: readonly Point[], spacingPx: number): Point[] {
-  if (path.length === 0) {
-    return [];
+  const spacer = new DabSpacer(spacingPx);
+  return path.flatMap((point) => spacer.addPoint(point));
+}
+
+/**
+ * Spreads dab centres evenly along a path that arrives one point at a time
+ * (pointer events), carrying the leftover distance between segments.
+ */
+export class DabSpacer {
+  private lastPoint: Point | null = null;
+  private distanceSinceLastDab = 0;
+  private readonly spacing: number;
+
+  /** @param spacingPx - Distance between dabs (at least 0.5 px). */
+  constructor(spacingPx: number) {
+    this.spacing = Math.max(0.5, spacingPx);
   }
-  const spacing = Math.max(0.5, spacingPx);
-  const dabs: Point[] = [path[0]!];
-  let distanceSinceLastDab = 0;
-  for (let pointIndex = 1; pointIndex < path.length; pointIndex += 1) {
-    const segmentStart = path[pointIndex - 1]!;
-    const segmentEnd = path[pointIndex]!;
-    const segmentLength = Math.hypot(segmentEnd.x - segmentStart.x, segmentEnd.y - segmentStart.y);
-    let travelled = spacing - distanceSinceLastDab;
+
+  /**
+   * @param point - Next pointer position in document pixels.
+   * @returns The dab centres this point adds (the first point is always a dab).
+   */
+  addPoint(point: Point): Point[] {
+    const segmentStart = this.lastPoint;
+    this.lastPoint = point;
+    if (!segmentStart) {
+      return [point];
+    }
+    const dabs: Point[] = [];
+    const segmentLength = Math.hypot(point.x - segmentStart.x, point.y - segmentStart.y);
+    let travelled = this.spacing - this.distanceSinceLastDab;
     while (travelled <= segmentLength) {
       const fraction = travelled / segmentLength;
-      dabs.push({ x: segmentStart.x + fraction * (segmentEnd.x - segmentStart.x), y: segmentStart.y + fraction * (segmentEnd.y - segmentStart.y) });
-      travelled += spacing;
+      dabs.push({ x: segmentStart.x + fraction * (point.x - segmentStart.x), y: segmentStart.y + fraction * (point.y - segmentStart.y) });
+      travelled += this.spacing;
     }
-    distanceSinceLastDab = segmentLength - (travelled - spacing);
+    this.distanceSinceLastDab = segmentLength - (travelled - this.spacing);
+    return dabs;
   }
-  return dabs;
 }
 
 /**

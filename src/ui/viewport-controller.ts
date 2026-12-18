@@ -77,7 +77,7 @@ export interface WheelBehaviour {
 type PointerGesture =
   | { readonly kind: "pan"; readonly pointerId: number; readonly startScreen: Point; readonly startView: ViewTransform }
   /** A drag owned by a tool interaction (Shaped Select, Brush Select). */
-  | { readonly kind: "tool-interaction"; readonly pointerId: number }
+  | { readonly kind: "tool-interaction"; readonly pointerId: number; readonly interaction: CanvasToolInteraction }
   | {
       readonly kind: "move-layer";
       readonly pointerId: number;
@@ -129,7 +129,7 @@ export class ViewportController {
   /** Handles Paint Bucket clicks. */
   private fillHandler: ((documentPoint: Point) => void) | null = null;
   /** Tools that run their own gestures (selection shapes and brush). */
-  private toolInteraction: CanvasToolInteraction | null = null;
+  private readonly toolInteractions: CanvasToolInteraction[] = [];
   /** Redraw timer for the marching ants, running only while something is selected. */
   private marchingAntsTimer: number | null = null;
   private colorSelectHandler: ((documentPoint: Point, modifiers: SelectionModifiers) => void) | null = null;
@@ -264,9 +264,7 @@ export class ViewportController {
   private updateSelectionOutline(): void {
     const overlay = this.elements.overlay;
     overlay.replaceChildren();
-    if (this.toolInteraction?.handlesTool(this.toolState.getTool())) {
-      this.toolInteraction.drawOverlay(overlay, (documentPoint) => documentToScreen(this.view, documentPoint), this.view.zoom);
-    }
+    this.findToolInteraction()?.drawOverlay(overlay, (documentPoint) => documentToScreen(this.view, documentPoint), this.view.zoom);
     const activeNode = this.findActiveVisibleNode();
     const document = this.store.getDocument();
     const gesture = this.activeGesture;
@@ -427,7 +425,7 @@ export class ViewportController {
         this.activeGesture = null;
         container.releasePointerCapture(event.pointerId);
         if (finishedGesture.kind === "tool-interaction") {
-          this.finishToolInteraction(event);
+          this.finishToolInteraction(finishedGesture.interaction, event);
         }
         if (finishedGesture.kind === "pan") {
           // Drop the "grabbing" hand back to whatever the tool shows on hover.
@@ -469,9 +467,10 @@ export class ViewportController {
       return;
     }
     const documentPoint = screenToDocument(this.view, screenPoint);
-    if (this.toolInteraction?.handlesTool(this.toolState.getTool())) {
-      if (this.toolInteraction.pointerDown(documentPoint, event)) {
-        this.activeGesture = { kind: "tool-interaction", pointerId: event.pointerId };
+    const toolInteraction = this.findToolInteraction();
+    if (toolInteraction) {
+      if (toolInteraction.pointerDown(documentPoint, event)) {
+        this.activeGesture = { kind: "tool-interaction", pointerId: event.pointerId, interaction: toolInteraction };
         this.elements.container.setPointerCapture(event.pointerId);
       }
       this.requestRender();
@@ -656,12 +655,12 @@ export class ViewportController {
   private handlePointerMove(event: PointerEvent): void {
     const gesture = this.activeGesture;
     const screenPoint = this.getScreenPoint(event);
-    const interactionOwnsTool = this.toolInteraction?.handlesTool(this.toolState.getTool()) ?? false;
     if (!gesture) {
       this.lastHoverScreenPoint = screenPoint;
       this.updateHoverCursor(screenPoint);
-      if (interactionOwnsTool) {
-        this.toolInteraction?.pointerMove(screenToDocument(this.view, screenPoint), event);
+      const hoverInteraction = this.findToolInteraction();
+      if (hoverInteraction) {
+        hoverInteraction.pointerMove(screenToDocument(this.view, screenPoint), event);
         this.requestRender();
       }
       return;
@@ -670,7 +669,7 @@ export class ViewportController {
       return;
     }
     if (gesture.kind === "tool-interaction") {
-      this.toolInteraction?.pointerMove(screenToDocument(this.view, screenPoint), event);
+      gesture.interaction.pointerMove(screenToDocument(this.view, screenPoint), event);
       this.requestRender();
       return;
     }
@@ -731,7 +730,7 @@ export class ViewportController {
       return;
     }
     const activeNode = this.findActiveVisibleNode();
-    if (["crop", "fill", "color-select", "shape-select", "brush-select"].includes(this.toolState.getTool())) {
+    if (["crop", "fill", "color-select", "shape-select", "brush-select", "paint-brush", "draw", "eraser"].includes(this.toolState.getTool())) {
       container.style.cursor = "crosshair";
       return;
     }
@@ -808,8 +807,8 @@ export class ViewportController {
         }
         event.preventDefault();
       }
-      const interaction = this.toolInteraction;
-      if (interaction?.handlesTool(this.toolState.getTool()) && !isKeyboardOwnedByControl(event.target) && interaction.keyDown(event)) {
+      const interaction = this.findToolInteraction();
+      if (interaction && !isKeyboardOwnedByControl(event.target) && interaction.keyDown(event)) {
         event.preventDefault();
         this.requestRender();
       }
@@ -843,22 +842,29 @@ export class ViewportController {
 
   /**
    * Lets a tool run its own pointer gestures and draw on the overlay.
-   * @param interaction - Handles the tools it reports in handlesTool().
+   * Several can be added; each handles the tools it reports in handlesTool().
+   * @param interaction - Selection tools, painting tools…
    */
-  setToolInteraction(interaction: CanvasToolInteraction): void {
-    this.toolInteraction = interaction;
+  addToolInteraction(interaction: CanvasToolInteraction): void {
+    this.toolInteractions.push(interaction);
     this.toolState.subscribe(() => {
       interaction.cancel();
       this.requestRender();
     });
   }
 
-  /** Passes a pointer release (or cancel) to the tool interaction. */
-  private finishToolInteraction(event: PointerEvent): void {
+  /** @returns The interaction that handles the active tool, if any. */
+  private findToolInteraction(): CanvasToolInteraction | undefined {
+    const activeTool = this.toolState.getTool();
+    return this.toolInteractions.find((interaction) => interaction.handlesTool(activeTool));
+  }
+
+  /** Passes a pointer release (or cancel) to the interaction that started the gesture. */
+  private finishToolInteraction(interaction: CanvasToolInteraction, event: PointerEvent): void {
     if (event.type === "pointercancel") {
-      this.toolInteraction?.cancel();
+      interaction.cancel();
     } else {
-      this.toolInteraction?.pointerUp(screenToDocument(this.view, this.getScreenPoint(event)), event);
+      interaction.pointerUp(screenToDocument(this.view, this.getScreenPoint(event)), event);
     }
     this.requestRender();
   }

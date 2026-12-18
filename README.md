@@ -17,6 +17,7 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Paint bucket fill (tolerance, contiguous, fill layer or new layer) | Done (see "Using the Paint Bucket") |
 | Selection: Matching Colour, Shaped Select, Brush Select, Select All, Deselect, Invert | Done (see "Selecting") |
 | Tools respect the selection: Paint Bucket, Delete, Copy/Cut to Layer, crop to selection, Move and Transform | Done (see "Working with a selection") |
+| Paint Brush (soft edges), Draw (hard, pixel exact) and Eraser | Done (see "Painting") |
 | Assets panel: browse a folder of PNG/SVG assets, click or drag to add | Done (see "Assets panel") |
 | SVG import (rasterized at a chosen size) | Done |
 | Export dialog: PNG, JPG (background colour, default #FFFFFF, and quality) and SVG (one image layer per layer) | Done (see "Exporting") |
@@ -171,6 +172,18 @@ Every command below works on the **active layer** and is one undo step. A soft (
 - **Move (M):** dragging cuts the selected pixels to a new layer first, then moves that layer.
 - **Transform (T):** choosing Transform cuts the selected pixels to a new layer, so the handles go around just those pixels. Deselect first (Ctrl+D) to transform the whole layer.
 - **Crop tool:** **Canvas to Selection** crops the canvas to the selection's bounding box. **Layer to Selection** crops the active layer to the smallest box holding its selected, non-transparent pixels. It is non-destructive like every layer crop, so dragging the handles back out restores the rest.
+
+## Painting
+
+**Paint Brush (B)**, **Draw (N)** and **Eraser (E)** paint the **active layer** only. Each stroke is one undo step, and undo keeps only the pixels the stroke changed. Painting stays inside the selection, if there is one, and stops at the layer's edge (its crop). Brushes are round on the canvas, even on a rotated or distorted layer.
+
+- **Colour:** Paint Brush and Draw use the Paint Bucket colour (one shared swatch).
+- **Size** (1 to 500 px; **[** and **]** change it) and **Opacity** (the most one stroke can add or remove).
+- **Hardness** (Paint Brush and Eraser): 100 = hard edge, lower = softer edge.
+- **Flow** (Paint Brush and Eraser): how much each dab adds. Low flow builds up where you go over the same spot, up to the Opacity.
+- **Spacing** (Paint Brush and Eraser): distance between dabs as a percentage of the size (default 15%).
+- **Draw** is always hard and pixel exact, with no anti-aliasing. A 1 px Draw colours exactly the pixels you go over, which suits pixel art.
+- **Shift+click** draws a straight line from where the last stroke ended. **Esc** during a stroke cancels it.
 
 ## Assets panel
 
