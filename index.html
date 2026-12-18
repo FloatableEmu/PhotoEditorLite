@@ -21,7 +21,8 @@
     </header>
     <!-- Options for the active tool live on their own row so the layout never shifts. -->
     <nav class="options-bar" id="options-bar" aria-label="Tool options">
-      <span class="options-hint" id="options-hint">Move tool: drag layers. Space+drag or middle mouse pans, wheel zooms.</span>
+      <span class="options-hint" data-for-tools="pan" hidden>Pan tool: drag to move the view. Pinch or Ctrl+wheel zooms; the status bar shows what the plain wheel does. Ctrl+0 fits.</span>
+      <span class="options-hint" id="options-hint">Move tool: drag layers. Space+drag, middle mouse or the scroll bars pan; pinch or Ctrl+wheel zooms.</span>
       <span class="tool-options" id="transform-options" hidden>
         <button type="button" data-transform-mode="free" title="Handles resize (Shift keeps proportions, Alt from centre). Ctrl+corner distorts, Ctrl+edge skews. Drag outside the box to rotate (Shift snaps 15°).">Free</button>
         <button type="button" data-transform-mode="rotate" title="Any handle rotates around the centre (Shift snaps 15°)">Rotate</button>
@@ -89,6 +90,7 @@
       <!-- Tool buttons show an icon; the tooltip reads "Tool Name (Shortcut)". -->
       <nav class="tool-bar" id="tool-bar" aria-label="Tools">
         <button type="button" data-tool="move" title="Move (M)" aria-label="Move (M)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg></button>
+        <button type="button" data-tool="pan" title="Pan (H)" aria-label="Pan (H)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4a1.5 1.5 0 0 1 3 0v8M14 11V5.5a1.5 1.5 0 0 1 3 0V13M17 9.5a1.5 1.5 0 0 1 3 0V15a7 7 0 0 1-7 7h-1.5a6 6 0 0 1-4.6-2.2L3.5 16a1.6 1.6 0 0 1 2.4-2.1L8 16"/></svg></button>
         <button type="button" data-tool="transform" title="Transform (T)" aria-label="Transform (T)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14"/><rect class="tool-icon-fill" x="3" y="3" width="4" height="4"/><rect class="tool-icon-fill" x="17" y="3" width="4" height="4"/><rect class="tool-icon-fill" x="17" y="17" width="4" height="4"/><rect class="tool-icon-fill" x="3" y="17" width="4" height="4"/></svg></button>
         <button type="button" data-tool="crop" title="Crop (C)" aria-label="Crop (C)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v16h16M2 6h16v16"/></svg></button>
         <button type="button" data-tool="fill" title="Paint Bucket (G)" aria-label="Paint Bucket (G)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l7-7 8 8-7 7z"/><path d="M4 11h15"/><path d="M20 15c0 0 2 2.5 2 3.8a2 2 0 0 1-4 0c0-1.3 2-3.8 2-3.8z"/></svg></button>
@@ -100,6 +102,8 @@
         <canvas id="render-canvas"></canvas>
         <svg class="overlay" id="overlay" aria-hidden="true"></svg>
         <div class="drop-hint" id="drop-hint">Drop images here or use Import…</div>
+        <div class="canvas-scroll-bar horizontal" id="scroll-bar-horizontal" aria-hidden="true"><div class="canvas-scroll-thumb"></div></div>
+        <div class="canvas-scroll-bar vertical" id="scroll-bar-vertical" aria-hidden="true"><div class="canvas-scroll-thumb"></div></div>
       </section>
       <aside class="side-panels">
       <section class="layer-panel" id="layer-panel" aria-label="Layers">
@@ -173,6 +177,29 @@
           Paint Bucket fills on a new layer
         </label>
         <p class="dialog-note dialog-indent">Off: the fill changes the selected layer's own pixels.</p>
+        <h3 class="dialog-section-title">Canvas navigation</h3>
+        <label class="settings-row" title="What the mouse wheel and a two-finger trackpad swipe do. Ctrl+wheel and pinch always zoom.">
+          Wheel and two-finger swipe
+          <select data-setting="wheelMode">
+            <option value="pan">Pan the view</option>
+            <option value="zoom">Zoom</option>
+          </select>
+        </label>
+        <div class="settings-row">
+          <span>Switch wheel mode hotkey</span>
+          <span class="settings-hotkey">
+            <button type="button" class="hotkey-field" data-setting="wheelModeToggleKey" title="Click, then press the key or combination to use">Z</button>
+            <button type="button" data-setting="wheelModeToggleKeyClear" title="No hotkey">Clear</button>
+          </span>
+        </div>
+        <p class="dialog-note dialog-indent" data-setting="wheelModeToggleKeyMessage" role="status"></p>
+        <label class="settings-row" title="How fast pinch and wheel zoom. 1.0× = one 15% step per mouse-wheel notch.">
+          Zoom sensitivity (pinch and wheel)
+          <span class="settings-hotkey">
+            <input type="range" min="0.2" max="3" step="0.1" value="1" data-setting="zoomSensitivity" />
+            <output data-setting="zoomSensitivityValue">1.0×</output>
+          </span>
+        </label>
         <div class="dialog-buttons">
           <button type="submit">Close</button>
         </div>

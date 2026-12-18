@@ -105,7 +105,7 @@ Every colour swatch (Paint Bucket colour, a colour layer's swatch or **Change co
 
 The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**), Matching Colour Selection (**W**), Shaped Select (**S**), Brush Select (**Q**). The selected tool's options appear in the bar under the top toolbar.
 
-**Zoom and pan:** the mouse wheel zooms around the cursor. **Ctrl+Plus** and **Ctrl+Minus** (main keys or numpad) zoom in and out around the centre of the window, **Ctrl+0** fits the document, **Ctrl+1** shows it at 100%. Hold **Space** and drag, or drag with the middle button, to pan.
+**Zoom and pan:** **Ctrl+wheel** or a trackpad pinch zooms around the cursor. The plain wheel / two-finger swipe either pans (**Shift+wheel** pans sideways) or zooms: the **Wheel: Pan / Zoom** button at the right of the status bar shows which, and clicking it or pressing its hotkey (default **Z**, set in Settings) switches. Settings also has a zoom sensitivity slider for pinch and wheel zoom. The **Pan (H)** tool pans with a plain drag, and the scroll bars along the canvas edges pan too. **Ctrl+Plus** and **Ctrl+Minus** (main keys or numpad) zoom in and out around the centre of the window, **Ctrl+0** fits the document, **Ctrl+1** shows it at 100%. Hold **Space** and drag, or drag with the middle button, to pan.
 
 ## Using the Crop tool
 
