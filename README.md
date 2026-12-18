@@ -24,7 +24,19 @@ A lightweight Windows desktop image compositor. You load several images as layer
 | Layer menu: lock, new blank layer, colour layers, nested groups | Done (see "Layer menu") |
 | Colour popover: 10 recent colours and up to 10 named palettes, shared by every colour swatch | Done (see "Choosing colours") |
 
-## Run it on Windows
+## Install on any Windows PC (no developer tools needed)
+
+GitHub builds the app on every push to `main` and every pull request (workflow: `.github/workflows/windows-build.yml`).
+
+1. Open the repository's **Actions** tab, pick the latest green **Windows build** run, and scroll to **Artifacts**.
+2. Download one of:
+   - **PhotoshopLite-setup**: unzip, run `Photoshop Lite_<version>_x64-setup.exe`. Installs for the current user only, so no admin rights are needed. Adds a Start menu entry and an uninstaller. If WebView2 is missing, the installer downloads it (needs internet).
+   - **PhotoshopLite-portable**: unzip and run `photoshop-lite.exe` from anywhere, such as a USB stick. Nothing is installed. Needs WebView2, which Windows 11 and up-to-date Windows 10 already have.
+3. The app isn't code-signed, so Windows SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
+
+You can also start a build by hand: Actions tab, **Windows build**, **Run workflow**.
+
+## Run it on Windows (development)
 
 ### One-time setup (Windows 10/11)
 
@@ -45,7 +57,7 @@ Install these first. `npm run tauri dev` needs all of them.
 ### Run
 
 ```powershell
-cd G:\dev\PhotoshopLite
+cd G:\dev\PhotoEditorLite
 npm install
 npm run tauri dev      # first run compiles Rust dependencies: expect several minutes
 npm run tauri build    # installer goes to src-tauri\target\release\bundle\nsis
