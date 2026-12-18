@@ -931,7 +931,7 @@ export class PhotoshopLiteApp {
     this.colorPopover.trackInput(elements.layerPanel.colorInput);
   }
 
-  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. */
+  /** Global shortcuts: Ctrl+N/O/E, Ctrl+0/1, Ctrl+Plus / Ctrl+Minus (zoom in / out), Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Delete, Ctrl+G / Ctrl+Shift+G (group / ungroup), M or V (move), T or Ctrl+T (transform), C (crop), G (paint bucket), W (matching colour selection), S (shaped select), Q (brush select), Ctrl+A / Ctrl+D / Ctrl+Shift+I (select all / deselect / invert), Ctrl+J / Ctrl+Shift+J (layer via copy / cut). Delete clears the selected pixels when something is selected. */
   private attachKeyboardShortcuts(): void {
     window.addEventListener("keydown", (event) => {
       if (isKeyboardOwnedByControl(event.target)) {
@@ -944,6 +944,11 @@ export class PhotoshopLiteApp {
         "Ctrl+e": () => void this.exportDocument(),
         "Ctrl+0": () => this.viewport.zoomToFit(),
         "Ctrl+1": () => this.viewport.zoomToActualSize(),
+        // "=" is the unshifted Plus key on the main row; "+" covers Shift+= and the numpad.
+        "Ctrl+=": () => this.viewport.zoomByStep("in"),
+        "Ctrl++": () => this.viewport.zoomByStep("in"),
+        // "-" covers the main row and the numpad.
+        "Ctrl+-": () => this.viewport.zoomByStep("out"),
         "Ctrl+z": () => (event.shiftKey ? this.store.redo() : this.store.undo()),
         "Ctrl+y": () => this.store.redo(),
         // With a selection, Delete clears the selected pixels; without one it deletes the layer.

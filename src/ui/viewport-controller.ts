@@ -171,6 +171,18 @@ export class ViewportController {
   }
 
   /**
+   * Zooms one step in or out around the centre of the viewport, using the
+   * same step size as one mouse-wheel notch (keyboard Ctrl+Plus / Ctrl+Minus).
+   * @param direction - "in" to magnify, "out" to shrink.
+   */
+  zoomByStep(direction: "in" | "out"): void {
+    const { width, height } = this.getViewportSize();
+    const zoomFactor = direction === "in" ? WHEEL_ZOOM_STEP : 1 / WHEEL_ZOOM_STEP;
+    const viewportCentre: Point = { x: width / 2, y: height / 2 };
+    this.setView(zoomAroundPoint(this.view, zoomFactor, viewportCentre));
+  }
+
+  /**
    * Keeps redrawing a few times a second while something is selected, so the
    * marching ants move; stops when nothing is selected.
    * @param hasSelection - Whether the document has a selection.
