@@ -11,7 +11,7 @@
  * - Shift+click draws a straight line from where the last stroke ended.
  * - [ and ] change the size.
  */
-import { countLayersUsingPixelSource, findLayerById, type ImageLayer } from "../document/document-model";
+import { countLayersUsingPixelSource, findLayerById, type ImageLayer, type LayerId } from "../document/document-model";
 import type { DocumentStore } from "../document/document-store";
 import { parseHexColor, type RgbaImage } from "../document/flood-fill";
 import type { Point, Rect } from "../document/geometry";
@@ -45,6 +45,8 @@ export interface BrushInteractionHooks {
   showMessage(message: string, kind?: StatusMessageKind): void;
   /** @returns A new, unused pixel source id. */
   allocatePixelSourceId(): string;
+  /** Asks whether to turn a text layer into pixels so it can be painted on. */
+  offerTextConversion(layerId: LayerId, action: string): void;
 }
 
 /** A stroke in progress. */
@@ -89,7 +91,11 @@ export class BrushInteraction implements CanvasToolInteraction {
     const document = this.store.getDocument();
     const found = findEditableImageLayer(document, "change", toolStroke.verb);
     if ("refusal" in found) {
-      this.hooks.showMessage(found.refusal, "warning");
+      if (found.textLayerId) {
+        this.hooks.offerTextConversion(found.textLayerId, toolStroke.verb);
+      } else {
+        this.hooks.showMessage(found.refusal, "warning");
+      }
       return false;
     }
     try {

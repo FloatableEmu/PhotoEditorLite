@@ -10,7 +10,7 @@
  * command cannot run, and commits the result.
  */
 import type { DocumentStore } from "../document/document-store";
-import { createImageLayer, type ImageDocument, type ImageLayer } from "../document/document-model";
+import { createImageLayer, type ImageDocument, type ImageLayer, type LayerId } from "../document/document-model";
 import { computeFillRegion, type RgbaImage } from "../document/flood-fill";
 import { insertLayerAbove } from "../document/layer-operations";
 import { findEditableImageLayer, type LayerAccess } from "./editable-layer";
@@ -26,6 +26,8 @@ export interface SelectionCommandHooks {
   showMessage(message: string, kind?: StatusMessageKind): void;
   /** @returns A new, unused pixel source id. */
   allocatePixelSourceId(): string;
+  /** Asks whether to turn a text layer into pixels so its pixels can be changed. */
+  offerTextConversion(layerId: LayerId, action: string): void;
   /** Commits an in-place pixel edit (plus an optional document change) as one undo step. */
   commitLayerPixelEdit(
     layer: ImageLayer,
@@ -190,7 +192,11 @@ export class SelectionCommands {
     }
     const found = findEditableImageLayer(document, access, `${commandName} the selected area`);
     if ("refusal" in found) {
-      this.hooks.showMessage(found.refusal, "warning");
+      if (found.textLayerId) {
+        this.hooks.offerTextConversion(found.textLayerId, `${commandName} the selected area`);
+      } else {
+        this.hooks.showMessage(found.refusal, "warning");
+      }
       return null;
     }
     const layer = found.layer;

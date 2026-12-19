@@ -81,10 +81,22 @@
         <button type="button" data-action="layer-via-copy" title="Copy the selected pixels of the active layer to a new layer (Ctrl+J)">Copy to Layer</button>
         <button type="button" data-action="layer-via-cut" title="Move the selected pixels of the active layer to a new layer (Ctrl+Shift+J)">Cut to Layer</button>
       </span>
-      <!-- One colour for the Paint Bucket, Paint Brush and Draw. -->
-      <span class="tool-options" data-for-tools="fill paint-brush draw" hidden>
-        <label title="Paint colour (Paint Bucket, Paint Brush and Draw)">Colour <input type="color" id="fill-color" value="#000000" /></label>
+      <span class="tool-options" id="text-options" data-for-tools="text" hidden>
+        <select id="text-font" title="Font: common Windows fonts first, then every font installed on this PC"></select>
+        <label title="Font size in canvas pixels">Size <input type="number" id="text-size" min="1" max="2000" step="1" value="48" /> px</label>
+        <button type="button" id="text-bold" class="text-style-toggle" aria-pressed="false" title="Bold"><b>B</b></button>
+        <button type="button" id="text-italic" class="text-style-toggle" aria-pressed="false" title="Italic"><i>I</i></button>
+        <span class="option-group" role="group" aria-label="Alignment">
+          <button type="button" class="selected" data-text-align="left" title="Align left">Left</button>
+          <button type="button" data-text-align="center" title="Align centre">Centre</button>
+          <button type="button" data-text-align="right" title="Align right">Right</button>
+        </span>
       </span>
+      <!-- One colour for the Paint Bucket, Paint Brush, Draw and Text. -->
+      <span class="tool-options" data-for-tools="fill paint-brush draw text" hidden>
+        <label title="Paint colour (Paint Bucket, Paint Brush, Draw and Text)">Colour <input type="color" id="fill-color" value="#000000" /></label>
+      </span>
+      <span class="options-hint" data-for-tools="text" hidden>Click to type a line, or drag a box for wrapping text. Click a text layer to edit it. Esc or Ctrl+Enter finishes.</span>
       <span class="tool-options" id="paint-options" data-for-tools="paint-brush draw eraser" hidden>
         <label title="Brush diameter in canvas pixels ([ and ] change it)">Size <input type="number" id="paint-size" min="1" max="500" step="1" value="20" /> px</label>
         <label data-for-tools="paint-brush eraser" title="100 = hard edge; lower = softer edge">Hardness <input type="number" id="paint-hardness" min="0" max="100" step="1" value="50" /> %</label>
@@ -106,7 +118,7 @@
       <nav class="tool-bar" id="tool-bar" aria-label="Tools">
         <button type="button" data-tool="move" title="Move (M)" aria-label="Move (M)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg></button>
         <button type="button" data-tool="pan" title="Pan (H)" aria-label="Pan (H)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4a1.5 1.5 0 0 1 3 0v8M14 11V5.5a1.5 1.5 0 0 1 3 0V13M17 9.5a1.5 1.5 0 0 1 3 0V15a7 7 0 0 1-7 7h-1.5a6 6 0 0 1-4.6-2.2L3.5 16a1.6 1.6 0 0 1 2.4-2.1L8 16"/></svg></button>
-        <button type="button" data-tool="transform" title="Transform (T)" aria-label="Transform (T)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14"/><rect class="tool-icon-fill" x="3" y="3" width="4" height="4"/><rect class="tool-icon-fill" x="17" y="3" width="4" height="4"/><rect class="tool-icon-fill" x="17" y="17" width="4" height="4"/><rect class="tool-icon-fill" x="3" y="17" width="4" height="4"/></svg></button>
+        <button type="button" data-tool="transform" title="Transform (Ctrl+T)" aria-label="Transform (Ctrl+T)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14"/><rect class="tool-icon-fill" x="3" y="3" width="4" height="4"/><rect class="tool-icon-fill" x="17" y="3" width="4" height="4"/><rect class="tool-icon-fill" x="17" y="17" width="4" height="4"/><rect class="tool-icon-fill" x="3" y="17" width="4" height="4"/></svg></button>
         <button type="button" data-tool="crop" title="Crop (C)" aria-label="Crop (C)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v16h16M2 6h16v16"/></svg></button>
         <button type="button" data-tool="fill" title="Paint Bucket (G)" aria-label="Paint Bucket (G)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l7-7 8 8-7 7z"/><path d="M4 11h15"/><path d="M20 15c0 0 2 2.5 2 3.8a2 2 0 0 1-4 0c0-1.3 2-3.8 2-3.8z"/></svg></button>
         <button type="button" data-tool="color-select" title="Matching Colour Selection (W)" aria-label="Matching Colour Selection (W)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l11-11"/><path d="M15 3v3M15 12v3M9 9h3M18 9h3M11 5l2 2M19 5l-2 2M19 13l-2-2"/></svg></button>
@@ -116,6 +128,7 @@
         <button type="button" data-tool="paint-brush" title="Paint Brush (B)" aria-label="Paint Brush (B)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 3l-9 9"/><path d="M11 12c-3 0-5 2-5 4.5S4 21 3 21c3 0 8-1 8-5z"/></svg></button>
         <button type="button" data-tool="draw" title="Draw (N)" aria-label="Draw (N)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3l5 5L9 20H4v-5z"/><path d="M13 6l5 5"/></svg></button>
         <button type="button" data-tool="eraser" title="Eraser (E)" aria-label="Eraser (E)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20l-5-5 10-10 8 8-7 7z"/><path d="M8 10l6 6"/><path d="M8 20h13"/></svg></button>
+        <button type="button" data-tool="text" title="Text (T)" aria-label="Text (T)"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg></button>
       </nav>
       <section class="viewport" id="viewport" aria-label="Canvas">
         <canvas id="render-canvas"></canvas>
@@ -135,6 +148,7 @@
           <button type="button" role="menuitem" data-layer-command="new-blank">New blank layer</button>
           <button type="button" role="menuitem" data-layer-command="new-color">New colour layer</button>
           <button type="button" role="menuitem" data-layer-command="change-color">Change colour…</button>
+          <button type="button" role="menuitem" data-layer-command="convert-to-pixels">Convert text to pixels</button>
           <hr />
           <button type="button" role="menuitem" data-layer-command="toggle-lock">Lock</button>
           <button type="button" role="menuitem" data-layer-command="group">Group layers (Ctrl+G)</button>

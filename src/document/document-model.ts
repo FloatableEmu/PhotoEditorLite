@@ -44,6 +44,48 @@ export interface ImageLayer extends LayerBase {
   readonly sourceCrop: Rect;
   /** Where the cropped source's corners land on the canvas, in document pixels. */
   readonly cornerQuad: Quad;
+  /**
+   * Present on text layers only. The layer's pixels are always drawn from
+   * this text, so editing the text redraws them. Any pixel edit (brush,
+   * fill, eraser, clearing) removes it, which turns the layer into plain pixels.
+   */
+  readonly text?: TextLayerContent;
+}
+
+/** How a text layer lines up its lines. */
+export type TextAlignment = "left" | "center" | "right";
+
+/** Font and colour of a text layer (one style for the whole layer). */
+export interface TextStyle {
+  /** CSS font family name, e.g. "Segoe UI". */
+  readonly fontFamily: string;
+  /** Font size in text-space pixels (canvas pixels before any transform). */
+  readonly fontSizePx: number;
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly alignment: TextAlignment;
+  readonly color: RgbaColor;
+}
+
+/**
+ * The editable content of a text layer.
+ *
+ * "Text space" is the layer's own unrotated coordinate system: one unit is
+ * one canvas pixel before any transform, and (0, 0) is the anchor, which is
+ * the clicked point for point text or the top-left corner for a text box.
+ */
+export interface TextLayerContent {
+  /** The text; "\n" starts a new line. */
+  readonly text: string;
+  readonly style: TextStyle;
+  /** Null for point text (lines only break at "\n"); otherwise the box width in text space, and lines wrap to it. */
+  readonly boxWidth: number | null;
+  /**
+   * Where the layer's pixels sit in text space (the layout plus a small
+   * margin for glyphs that reach past it). Kept so a redraw of a different
+   * size can be placed exactly where the old one was, transform included.
+   */
+  readonly rasterRect: Rect;
 }
 
 /** A live solid colour that always covers the whole canvas, whatever its size. */

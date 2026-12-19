@@ -61,10 +61,21 @@ export interface LayerPanelHooks {
    * The popover fires "input" and "change" on the input like the system picker would.
    */
   readonly openColorChooser: (input: HTMLInputElement, anchor: Element) => void;
+  /** Turns a text layer into plain pixels (its text can no longer be edited). */
+  readonly convertTextToPixels: (layerId: LayerId) => void;
 }
 
 /** Commands of the layer menu, as written in data-layer-command. */
-type LayerMenuCommand = "new-blank" | "new-color" | "change-color" | "toggle-lock" | "group" | "ungroup" | "merge" | "delete";
+type LayerMenuCommand =
+  | "new-blank"
+  | "new-color"
+  | "change-color"
+  | "convert-to-pixels"
+  | "toggle-lock"
+  | "group"
+  | "ungroup"
+  | "merge"
+  | "delete";
 
 /** Gap between the menu and the edge of the window, in CSS pixels. */
 const MENU_EDGE_MARGIN_PX = 4;
@@ -412,6 +423,7 @@ export class LayerPanel {
       "new-blank": true,
       "new-color": true,
       "change-color": activeLayer?.kind === "color",
+      "convert-to-pixels": activeLayer?.kind === "image" && activeLayer.text !== undefined,
       "toggle-lock": !!activeLayer,
       group: this.selectedLayerIds.size > 0,
       ungroup: activeLayer?.kind === "group",
@@ -439,6 +451,12 @@ export class LayerPanel {
         const activeLayerId = this.store.getDocument().activeLayerId;
         if (activeLayerId) {
           this.openColorPicker(activeLayerId);
+        }
+      },
+      "convert-to-pixels": () => {
+        const activeLayerId = this.store.getDocument().activeLayerId;
+        if (activeLayerId) {
+          this.hooks.convertTextToPixels(activeLayerId);
         }
       },
       "toggle-lock": () => {
@@ -553,9 +571,11 @@ export class LayerPanel {
   private buildListSignature(document: ImageDocument): string {
     const rowParts = this.listVisibleRows(document).map(({ node, depth }) => {
       const colorPart = node.kind === "color" ? formatHexColor(node.color) : "";
+      // Text layers show a different icon from plain image layers.
+      const textPart = node.kind === "image" && node.text ? "text" : "";
       const selectedPart = this.selectedLayerIds.has(node.id) ? 1 : 0;
       const collapsedPart = this.collapsedGroupIds.has(node.id) ? 1 : 0;
-      return [node.id, node.kind, depth, node.visible ? 1 : 0, node.locked ? 1 : 0, selectedPart, collapsedPart, colorPart, node.name].join("|");
+      return [node.id, node.kind, depth, node.visible ? 1 : 0, node.locked ? 1 : 0, selectedPart, collapsedPart, colorPart, textPart, node.name].join("|");
     });
     return `${document.activeLayerId ?? ""}\n${rowParts.join("\n")}`;
   }
@@ -577,7 +597,7 @@ function createRowButton(className: string, label: string, title: string): HTMLB
 }
 
 /**
- * @returns A small icon telling image, colour and group layers apart. A
+ * @returns A small icon telling image, text, colour and group layers apart. A
  * colour layer's icon is a swatch button that opens its colour picker.
  */
 function createKindIcon(node: LayerNode): HTMLElement {
@@ -593,6 +613,10 @@ function createKindIcon(node: LayerNode): HTMLElement {
     icon.classList.add("group-icon");
     icon.textContent = "📁";
     icon.title = "Group";
+  } else if (node.text) {
+    icon.classList.add("text-icon");
+    icon.textContent = "T";
+    icon.title = "Text layer (edit it with the Text tool)";
   } else {
     icon.classList.add("image-icon");
     icon.textContent = "▣";

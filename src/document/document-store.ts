@@ -16,6 +16,7 @@
 import { collectReferencedPixelSources, type ImageDocument, type PixelSourceId } from "./document-model";
 import { measureSelectionBytes, type SelectionMask } from "./selection-mask";
 import { measureEncodedBytes, swapPixelPatch, type PixelPatch, type PixelPatchTarget } from "./pixel-patch";
+import { convertTextLayersUsingSources } from "./text-layer-operations";
 
 export type DocumentListener = (currentDocument: ImageDocument, previousDocument: ImageDocument) => void;
 
@@ -126,7 +127,10 @@ export class DocumentStore {
     this.pushUndoStep({ document: this.currentDocument, pixelPatches });
     this.redoStack = [];
     this.lastCoalesceKey = null;
-    this.replaceCurrent(documentChange ? documentChange(this.currentDocument) : this.currentDocument);
+    const changedDocument = documentChange ? documentChange(this.currentDocument) : this.currentDocument;
+    // A text layer whose pixels were painted on no longer matches its text: it becomes plain pixels.
+    const editedSourceIds = new Set(pixelPatches.map((patch) => patch.sourceId));
+    this.replaceCurrent(convertTextLayersUsingSources(changedDocument, editedSourceIds));
   }
 
   /**
