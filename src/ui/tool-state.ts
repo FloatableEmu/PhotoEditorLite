@@ -15,7 +15,8 @@ export type ToolKind =
   | "quick-select"
   | "paint-brush"
   | "draw"
-  | "eraser";
+  | "eraser"
+  | "text";
 
 /**
  * Transform modes, mirroring Photoshop's Edit > Transform submenu.

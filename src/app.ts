@@ -73,6 +73,8 @@ import { SelectionInteraction } from "./ui/selection-interaction";
 import { QuickSelectInteraction } from "./ui/quick-select-interaction";
 import { SelectionCommands } from "./ui/selection-commands";
 import { BrushInteraction } from "./ui/brush-interaction";
+import { TextInteraction } from "./ui/text-interaction";
+import { convertTextLayerToPixels } from "./document/text-layer-operations";
 import { mapSelectionToLayer } from "./document/selection-mask";
 import { LayerPanel, type LayerPanelElements } from "./ui/layer-panel";
 import { StatusBar } from "./ui/status-bar";
@@ -152,6 +154,7 @@ export class PhotoshopLiteApp {
       createBlankLayer: () => this.addBlankLayer(),
       createColorLayer: () => this.addColorLayer(),
       mergeLayers: (selectedIds) => this.mergeLayers(selectedIds),
+      convertTextToPixels: (layerId) => this.convertLayerToPixels(layerId),
       showMessage: (message) => this.statusBar.showMessage(message, "warning"),
       openColorChooser: (input, anchor) => this.colorPopover.open(input, anchor),
     });
@@ -201,6 +204,7 @@ export class PhotoshopLiteApp {
     this.selectionCommands = new SelectionCommands(this.store, this.renderer, {
       showMessage: (message, kind) => this.statusBar.showMessage(message, kind),
       allocatePixelSourceId: () => this.allocatePixelSourceId(),
+      offerTextConversion: (layerId, action) => void this.offerTextConversion(layerId, action),
       commitLayerPixelEdit: (layer, originalImage, editedPixels, documentChange) =>
         this.commitLayerPixelEdit(layer, originalImage, editedPixels, documentChange),
     });
@@ -211,6 +215,14 @@ export class PhotoshopLiteApp {
       new BrushInteraction(this.store, this.renderer, elements.optionsBar, () => this.toolState.getTool(), {
         showMessage: (message, kind) => this.statusBar.showMessage(message, kind),
         allocatePixelSourceId: () => this.allocatePixelSourceId(),
+        offerTextConversion: (layerId, action) => void this.offerTextConversion(layerId, action),
+      }),
+    );
+    this.viewport.addToolInteraction(
+      new TextInteraction(this.store, this.renderer, elements.optionsBar, elements.viewport.container, () => this.toolState.getTool(), {
+        showMessage: (message, kind) => this.statusBar.showMessage(message, kind),
+        allocatePixelSourceId: () => this.allocatePixelSourceId(),
+        requestRender: () => this.viewport.requestRender(),
       }),
     );
     this.attachColorPopover(elements);
@@ -377,7 +389,45 @@ export class PhotoshopLiteApp {
       this.statusBar.showMessage(`"${activeLayer.name}" is locked.`, "warning");
       return undefined;
     }
+    // Filling onto a new layer leaves the text layer's pixels alone, so only an in-place fill needs pixels.
+    if (activeLayer.text && !this.settings.get().fillCreatesNewLayer) {
+      void this.offerTextConversion(activeLayer.id, "fill");
+      return undefined;
+    }
     return activeLayer;
+  }
+
+  /**
+   * Asks whether to turn a text layer into plain pixels (one undo step), so
+   * a pixel tool can change it. Its text can no longer be edited afterwards.
+   * @param layerId - The text layer.
+   * @param action - What the user tried, for the question ("paint", "fill"…).
+   */
+  private async offerTextConversion(layerId: string, action: string): Promise<void> {
+    const layer = findLayerById(this.store.getDocument(), layerId);
+    if (!layer) {
+      return;
+    }
+    const confirmed = await confirmDestructiveAction(
+      `"${layer.name}" is a text layer. To ${action} it, it has to become plain pixels, and its text can no longer be edited.\n\nConvert it to pixels?`,
+      "Convert text to pixels",
+    );
+    if (confirmed) {
+      this.convertLayerToPixels(layerId);
+    }
+  }
+
+  /**
+   * Turns a text layer into plain pixels (one undo step).
+   * @param layerId - The text layer.
+   */
+  private convertLayerToPixels(layerId: string): void {
+    const layer = findLayerById(this.store.getDocument(), layerId);
+    if (layer?.kind !== "image" || !layer.text) {
+      return;
+    }
+    this.store.applyChange((document) => convertTextLayerToPixels(document, layerId));
+    this.statusBar.showMessage(`"${layer.name}" is now pixels.`);
   }
 
   /**
@@ -1008,7 +1058,7 @@ export class PhotoshopLiteApp {
       "Ctrl+j": (event) => (event.shiftKey ? this.selectionCommands.cutToNewLayer() : this.selectionCommands.copyToNewLayer()),
       "Ctrl+g": (event) => (event.shiftKey ? this.layerPanel.ungroupActiveLayer() : this.layerPanel.groupSelectedLayers()),
       v: () => this.toolState.setTool("move"),
-      t: () => this.toolState.setTool("transform"),
+      t: () => this.toolState.setTool("text"),
       c: () => this.toolState.setTool("crop"),
       g: () => this.toolState.setTool("fill"),
       m: () => this.toolState.setTool("move"),

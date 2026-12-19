@@ -116,7 +116,7 @@ Every colour swatch (Paint Bucket colour, a colour layer's swatch or **Change co
 
 ## Tool bar
 
-The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**T**), Crop (**C**), Paint Bucket (**G**), Matching Colour Selection (**W**), Shaped Select (**S**), Brush Select (**Q**), Quick Select (**Shift+Q**). The selected tool's options appear in the bar under the top toolbar.
+The tools sit in the vertical bar on the left. Hover over an icon to see its name and shortcut: Move (**M**, or **V**), Transform (**Ctrl+T**), Crop (**C**), Paint Bucket (**G**), Matching Colour Selection (**W**), Shaped Select (**S**), Brush Select (**Q**), Quick Select (**Shift+Q**), Paint Brush (**B**), Draw (**N**), Eraser (**E**), Text (**T**). The selected tool's options appear in the bar under the top toolbar.
 
 **Zoom and pan:** **Ctrl+wheel** or a trackpad pinch zooms around the cursor. The plain wheel / two-finger swipe either pans (**Shift+wheel** pans sideways) or zooms: the **Wheel: Pan / Zoom** button at the right of the status bar shows which, and clicking it or pressing its hotkey (default **Z**, set in Settings) switches. Settings also has a zoom sensitivity slider for pinch and wheel zoom. The **Pan (H)** tool pans with a plain drag, and the scroll bars along the canvas edges pan too. **Ctrl+Plus** and **Ctrl+Minus** (main keys or numpad) zoom in and out around the centre of the window, **Ctrl+0** fits the document, **Ctrl+1** shows it at 100%. Hold **Space** and drag, or drag with the middle button, to pan.
 
@@ -184,7 +184,7 @@ Every command below works on the **active layer** and is one undo step. A soft (
 - **Delete:** clears the selected pixels (they become transparent). The selection stays. With nothing selected, Delete still deletes the layer.
 - **Copy to Layer (Ctrl+J)** / **Cut to Layer (Ctrl+Shift+J):** the selected pixels become a new layer just above, exactly where they were, including on rotated or distorted layers. The new layer is only as big as what it holds. Cut also clears them from the original. The selection is removed and the new layer becomes active. A copy works on a locked layer; a cut does not.
 - **Move (M):** dragging cuts the selected pixels to a new layer first, then moves that layer.
-- **Transform (T):** choosing Transform cuts the selected pixels to a new layer, so the handles go around just those pixels. Deselect first (Ctrl+D) to transform the whole layer.
+- **Transform (Ctrl+T):** choosing Transform cuts the selected pixels to a new layer, so the handles go around just those pixels. Deselect first (Ctrl+D) to transform the whole layer.
 - **Crop tool:** **Canvas to Selection** crops the canvas to the selection's bounding box. **Layer to Selection** crops the active layer to the smallest box holding its selected, non-transparent pixels. It is non-destructive like every layer crop, so dragging the handles back out restores the rest.
 
 ## Painting
@@ -199,6 +199,20 @@ Every command below works on the **active layer** and is one undo step. A soft (
 - **Draw** is always hard and pixel exact, with no anti-aliasing. A 1 px Draw colours exactly the pixels you go over, which suits pixel art.
 - **Shift+click** draws a straight line from where the last stroke ended. **Esc** during a stroke cancels it.
 
+## Adding text
+
+Press **T** (or click the **T** icon) for the Text tool.
+
+- **Click** the canvas and type: the line grows from where you clicked. **Enter** starts a new line.
+- **Drag** a box and type: lines wrap at the box's width, and the box grows downwards as you type.
+- **Click a text layer** to edit it. Click or drag inside the text to place the caret or select; arrow keys, Ctrl+A, copy, paste and Ctrl+Z all work while typing.
+- **Esc**, **Ctrl+Enter**, clicking outside the text, or choosing another tool finishes. Each edit is one undo step. Text that ends up empty removes its layer.
+- **Options bar:** font (common Windows fonts first, then every font installed on the PC), size in canvas pixels, **B**old, *I*talic, Left / Centre / Right alignment, and the shared **Colour** swatch. Changes apply to the text being edited, or to the selected text layer when nothing is being edited.
+
+A text layer (marked **T** in the Layers panel) stays editable: Move, Transform (rotate, skew, distort), opacity, groups, merge and every export work on it like on an image, and editing the text keeps its transform. Its name follows its first line. Exports draw it as pixels (in SVG, as an embedded image), so it looks the same everywhere.
+
+The Paint Brush, Draw, Eraser, Paint Bucket (unless it fills on a new layer), Delete on a selection and Cut to Layer change pixels, so on a text layer they first ask to **convert it to pixels**. After that the text can no longer be edited (undo brings it back). **Convert text to pixels** in the layer menu does the same. A layer crop on a text layer is removed the next time the text is edited.
+
 ## Assets panel
 
 1. Click **Choose folder…** in the Assets panel and pick a folder such as `assets`. The app remembers that folder for next time.
@@ -210,7 +224,7 @@ The app imports SVG, but not `.ai` or `.eps`. Convert those files once, for exam
 
 ## Using the Transform tool
 
-Press **T**, or click the transform icon in the tool bar on the left, to put handles on the active layer. Every drag is a single undo step, and transforms are non-destructive: **Reset** restores the original size and orientation without any loss.
+Press **Ctrl+T**, or click the transform icon in the tool bar on the left, to put handles on the active layer. Every drag is a single undo step, and transforms are non-destructive: **Reset** restores the original size and orientation without any loss.
 
 | Mode | Drag a corner | Drag an edge | Drag outside the box | Drag inside |
 |---|---|---|---|---|

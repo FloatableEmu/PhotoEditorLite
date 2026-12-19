@@ -219,7 +219,7 @@ async function main() {
     // 2c. Transform tool: Shift+drag in the rotate zone snaps to exactly 90°.
     //     Overlay occupies x 32..52, y 7..27 (centre 42,17). Clockwise 90°
     //     sends source pixel (i, j) to document pixel (51 - j, 7 + i).
-    await page.keyboard.press("t");
+    await page.keyboard.press("Control+t");
     await page.keyboard.down("Shift");
     await page.mouse.move(documentOriginX + 62, documentOriginY + 17);
     await page.mouse.down();
@@ -442,7 +442,7 @@ async function main() {
     await fillPage.keyboard.press("m");
     const moveSelectedByM = await fillPage.locator('#tool-bar [data-tool="move"].selected').count();
     const toolTooltips = await fillPage.$$eval("#tool-bar [data-tool]", (buttons) => buttons.map((button) => button.title));
-    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Pan (H)|Transform (T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)|Quick Select (Shift+Q)|Paint Brush (B)|Draw (N)|Eraser (E)", toolTooltips.join("|"));
+    check("M selects Move; tool bar tooltips read Name (Key)", moveSelectedByM === 1 && toolTooltips.join("|") === "Move (M)|Pan (H)|Transform (Ctrl+T)|Crop (C)|Paint Bucket (G)|Matching Colour Selection (W)|Shaped Select (S)|Brush Select (Q)|Quick Select (Shift+Q)|Paint Brush (B)|Draw (N)|Eraser (E)|Text (T)", toolTooltips.join("|"));
 
     // Pan tool: H selects it, a left drag moves the view (the canvas shifts on screen)
     // without touching the layer, and the cursor shows an open then closed hand.
@@ -1022,7 +1022,7 @@ async function main() {
     // 6d. SVG export of a perspective-distorted layer: baked to pixels, still matches the PNG.
     await fillPage.click(".layer-item:first-child .visibility-toggle");
     await fillPage.click(".layer-item:last-child");
-    await fillPage.keyboard.press("t");
+    await fillPage.keyboard.press("Control+t");
     await fillPage.click('[data-transform-mode="distort"]');
     const { originX: fillOriginX, originY: fillOriginY } = await readFillOrigin();
     await fillPage.mouse.move(fillOriginX + 16, fillOriginY + 12);
@@ -1390,6 +1390,111 @@ async function main() {
       `${recentAfterReload.join(",")} ${paletteCountAfterReload}`,
     );
     await colourPage.close();
+
+    // 10. Text tool (T): click types a line, drag makes a wrapping box, one undo step per edit,
+    //     clicking text edits it, and painting on it asks to convert it to pixels first.
+    const textPage = await browser.newPage({ viewport: { width: 1000, height: 700 }, acceptDownloads: true });
+    textPage.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
+    textPage.on("pageerror", (error) => consoleErrors.push(error.message));
+    const confirmMessages = [];
+    textPage.on("dialog", (dialog) => {
+      confirmMessages.push(dialog.message());
+      void dialog.accept();
+    });
+    await textPage.goto(`http://localhost:${previewPort}/`);
+    await importFixture(textPage, "base.png", 1);
+    await textPage.click('[data-tool="move"]');
+    // The canvas keeps its place in the viewport when the options bar changes height.
+    const moveToolViewport = await textPage.locator("#viewport").boundingBox();
+    const textOriginX = moveToolViewport.x + Math.round((moveToolViewport.width - 64) / 2);
+    const moveToolOriginY = moveToolViewport.y + Math.round((moveToolViewport.height - 48) / 2);
+    await textPage.keyboard.press("t");
+    const textToolSelected = await textPage.$eval('[data-tool="text"]', (button) => button.classList.contains("selected"));
+    const fontOptionCount = await textPage.$$eval("#text-font option", (options) => options.length);
+    const fontValue = await textPage.$eval("#text-font", (select) => select.value);
+    check("T selects the Text tool; the font list is filled", textToolSelected && fontOptionCount >= 1 && fontValue === "Arial", `${fontOptionCount} fonts, ${fontValue}`);
+    await textPage.fill("#text-size", "12");
+    await textPage.dispatchEvent("#text-size", "change");
+    await textPage.fill("#fill-color", "#ff0000");
+    const textOriginY = moveToolOriginY + (await textPage.locator("#viewport").boundingBox()).y - moveToolViewport.y;
+    const baseOnlyExport = await exportAndDecode(textPage, "text-base.png");
+    /** @returns The bounding box of pixels that differ from the base image, or null. */
+    const findChangedBounds = (pixels) => {
+      let bounds = null;
+      for (let pixelIndex = 0; pixelIndex < 64 * 48; pixelIndex += 1) {
+        const differs = [0, 1, 2, 3].some((channel) => pixels[pixelIndex * 4 + channel] !== baseOnlyExport.pixels[pixelIndex * 4 + channel]);
+        if (differs) {
+          const x = pixelIndex % 64;
+          const y = Math.floor(pixelIndex / 64);
+          bounds = bounds
+            ? { left: Math.min(bounds.left, x), top: Math.min(bounds.top, y), right: Math.max(bounds.right, x), bottom: Math.max(bounds.bottom, y) }
+            : { left: x, top: y, right: x, bottom: y };
+        }
+      }
+      return bounds;
+    };
+    await textPage.mouse.click(textOriginX + 4, textOriginY + 4);
+    await textPage.keyboard.type("Hi");
+    await textPage.keyboard.press("Escape");
+    const textLayerNames = await textPage.$$eval(".layer-item .layer-name", (names) => names.map((name) => name.textContent));
+    const textIconShown = await textPage.$eval(".layer-item:first-child .layer-kind-icon", (icon) => icon.classList.contains("text-icon"));
+    const pointTextBounds = findChangedBounds((await exportAndDecode(textPage, "text-point.png")).pixels);
+    check(
+      "a click and typing makes a text layer named after its text, drawn from the click",
+      textLayerNames.length === 2 && textLayerNames[0] === "Hi" && textIconShown && pointTextBounds && pointTextBounds.left >= 4 && pointTextBounds.left <= 7 && pointTextBounds.top >= 4 && pointTextBounds.right < 25 && pointTextBounds.bottom < 20,
+      `${textLayerNames.join(",")} icon=${textIconShown} bounds=${JSON.stringify(pointTextBounds)}`,
+    );
+    await textPage.keyboard.press("Control+z");
+    const layersAfterUndo = await textPage.$$eval(".layer-item", (items) => items.length);
+    await textPage.keyboard.press("Control+y");
+    const layersAfterRedo = await textPage.$$eval(".layer-item", (items) => items.length);
+    check("typing a whole text is one undo step", layersAfterUndo === 1 && layersAfterRedo === 2, `${layersAfterUndo} then ${layersAfterRedo}`);
+
+    // 10b. Clicking the text edits it; the name follows the text; undo restores the old text.
+    await textPage.mouse.click(textOriginX + 8, textOriginY + 9);
+    await textPage.keyboard.press("End");
+    await textPage.keyboard.type("!!");
+    await textPage.keyboard.press("Control+Enter");
+    const editedName = await textPage.$eval(".layer-item:first-child .layer-name", (name) => name.textContent);
+    const editedBounds = findChangedBounds((await exportAndDecode(textPage, "text-edited.png")).pixels);
+    await textPage.keyboard.press("Control+z");
+    const restoredName = await textPage.$eval(".layer-item:first-child .layer-name", (name) => name.textContent);
+    const layerCountAfterEditUndo = await textPage.$$eval(".layer-item", (items) => items.length);
+    check(
+      "clicking text edits it in place; undo restores the old text",
+      editedName === "Hi!!" && editedBounds.left === pointTextBounds.left && editedBounds.right > pointTextBounds.right && restoredName === "Hi" && layerCountAfterEditUndo === 2,
+      `${editedName} ${JSON.stringify(editedBounds)} -> ${restoredName}`,
+    );
+
+    // 10c. A dragged box wraps its text onto several lines.
+    await textPage.mouse.move(textOriginX + 2, textOriginY + 22);
+    await textPage.mouse.down();
+    await textPage.mouse.move(textOriginX + 20, textOriginY + 30, { steps: 3 });
+    await textPage.mouse.move(textOriginX + 34, textOriginY + 40, { steps: 3 });
+    await textPage.mouse.up();
+    await textPage.keyboard.type("ab cd ef");
+    await textPage.keyboard.press("Escape");
+    await textPage.click('.layer-item:nth-child(2) .visibility-toggle');
+    const boxBounds = findChangedBounds((await exportAndDecode(textPage, "text-box.png")).pixels);
+    await textPage.click('.layer-item:nth-child(2) .visibility-toggle');
+    check(
+      "a dragged box wraps text to its width",
+      boxBounds && boxBounds.left >= 2 && boxBounds.right <= 36 && boxBounds.bottom - boxBounds.top > 20,
+      JSON.stringify(boxBounds),
+    );
+
+    // 10d. Painting on a text layer asks first, then turns it into pixels.
+    await textPage.click(".layer-item:first-child .layer-name");
+    await textPage.keyboard.press("b");
+    await textPage.mouse.click(textOriginX + 10, textOriginY + 30);
+    await textPage.waitForTimeout(300);
+    const convertedIcon = await textPage.$eval(".layer-item:first-child .layer-kind-icon", (icon) => icon.className);
+    check(
+      "painting on text asks to convert it to pixels first",
+      confirmMessages.length === 1 && /convert it to pixels/i.test(confirmMessages[0]) && convertedIcon.includes("image-icon"),
+      `${confirmMessages.join(" | ")} ${convertedIcon}`,
+    );
+    await textPage.close();
 
     check("no console errors", consoleErrors.length === 0, consoleErrors.join(" | "));
   } finally {

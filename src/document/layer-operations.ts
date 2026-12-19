@@ -564,14 +564,18 @@ export function ungroupLayer(document: ImageDocument, groupId: LayerId): ImageDo
 /**
  * Points a layer at different pixels of the same size (a destructive edit
  * such as a fill). The old pixel source stays alive while undo history
- * still references it.
+ * still references it. A text layer becomes a plain image layer, because
+ * its pixels no longer come from its text.
  * @param document - Source document.
  * @param layerId - Image layer to update.
  * @param pixelSourceId - Replacement pixels; must match the layer's source size.
  * @returns Updated document.
  */
 export function replaceLayerPixelSource(document: ImageDocument, layerId: LayerId, pixelSourceId: PixelSourceId): ImageDocument {
-  return updateImageLayer(document, layerId, (layer) => ({ ...layer, pixelSourceId }));
+  return updateImageLayer(document, layerId, (layer) => {
+    const { text: _droppedText, ...plainLayer } = layer;
+    return { ...plainLayer, pixelSourceId };
+  });
 }
 
 /**

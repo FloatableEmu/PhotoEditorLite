@@ -729,6 +729,10 @@ export class ViewportController {
       container.style.cursor = "grab";
       return;
     }
+    if (this.toolState.getTool() === "text") {
+      container.style.cursor = "text";
+      return;
+    }
     const activeNode = this.findActiveVisibleNode();
     if (["crop", "fill", "color-select", "shape-select", "brush-select", "quick-select", "paint-brush", "draw", "eraser"].includes(this.toolState.getTool())) {
       container.style.cursor = "crosshair";
